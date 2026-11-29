@@ -118,6 +118,14 @@ if [[ "$BUILD_BROWSER" == "true" ]]; then
     # Use or install Node.js version from .nvmrc
     nvm use || nvm install
 
+    # The browser's version follows Tanos: 1.0.<API_VERSION> from CMakeLists.txt
+    API_VERSION=$(sed -n 's/^set(API_VERSION[[:space:]]\+\([0-9]\+\))[[:space:]]*$/\1/p' "${RUN_PATH}/CMakeLists.txt")
+    if [[ -z "$API_VERSION" ]]; then
+        echo "❌ API_VERSION not found in CMakeLists.txt"
+        return 1 2>/dev/null || exit 1
+    fi
+    npm version "1.0.${API_VERSION}" --no-git-tag-version --allow-same-version
+
     echo "Installing dependencies."
     npm install
 

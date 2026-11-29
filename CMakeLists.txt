@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.10)
 
 project (DarkTanos)
 
+# build.sh -b sets the browser's version (browser/package.json, package-lock.json) to 1.0.<API_VERSION>
 set(API_VERSION 14)
 
 set(CMAKE_CXX_STANDARD 17)
