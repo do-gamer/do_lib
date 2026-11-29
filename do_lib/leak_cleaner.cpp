@@ -284,6 +284,7 @@ void LeakCleaner::reset()
     m_layout.clear();
     m_last_prune = 0;
     m_last_log = flash_ipc::now_ms();
+    m_debug = getenv("TANOS_DEBUG") != nullptr;
     m_slot_names.clear();
     m_method_indices.clear();
     m_class_checks.clear();
@@ -336,17 +337,23 @@ void LeakCleaner::log_released(uint64_t now)
     if (now - m_last_log < 60000)
         return;
     m_last_log = now;
-    bool any = false;
+    // one line: what each part released in the last minute (TANOS_DEBUG: a line per part, with totals)
+    std::string line;
     for (auto &s : m_stats)
     {
         if (!s.pending)
             continue;
-        utils::log("[cleaner: {}] {} {} {} ({} in total)\n", s.name, s.verb, s.pending, s.what, s.total);
+        if (m_debug)
+            utils::log("[cleaner: {}] {} {} {} ({} in total)\n", s.name, s.verb, s.pending, s.what, s.total);
+        line += utils::format("{}{}:{}", line.empty() ? "" : ", ", s.name, s.pending);
         s.pending = 0;
-        any = true;
     }
-    if (any)
+    if (line.empty())
+        return;
+    if (m_debug)
         utils::log("[cleaner] GC heap used {} MB\n", flash_stuff::gc_heap_used_mb());
+    else
+        utils::log("[cleaner] {} (GC heap {} MB)\n", line, flash_stuff::gc_heap_used_mb());
 }
 
 void LeakCleaner::tick()

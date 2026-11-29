@@ -170,12 +170,19 @@ hook activity (JIT verifications, GC chunk frees).
 
 do_lib works around memory leaks of the game client (`do_lib/leak_cleaner.cpp`), on the
 game thread, using the game's own methods. At start it logs the parts it runs
-(`[cleaner] ready: tooltips, ships, ...`), then once a minute what each part released:
+(`[cleaner] ready: tooltips, ships, ...`), then once a minute one line with what each part
+released in that minute and the GC heap in use:
 
 ```
-[cleaner: tweens] unlinked 4035 finished tweens (449958 in total)
-[cleaner: rockets] disposed 20 heat seeking rocket markers (1394 in total)
-[cleaner] GC heap used 700 MB
+[cleaner] tooltips:1, ships:46, tweens:4225, views:55, renders:262, mediators:1, locks:1 (GC heap 536 MB)
+```
+
+With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
+
+```
+[cleaner: tweens] unlinked 4225 finished tweens (274346 in total)
+[cleaner: rockets] disposed 1 heat seeking rocket markers (29 in total)
+[cleaner] GC heap used 536 MB
 ```
 
 | Part | Leak |

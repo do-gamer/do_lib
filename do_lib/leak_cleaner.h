@@ -61,6 +61,7 @@ private:
     bool m_layout_resolved = false;
     uint64_t m_last_prune = 0;
     uint64_t m_last_log = 0;
+    bool m_debug = false;   // TANOS_DEBUG: a line per part with its totals instead of one summary line
 
     bool installed() const;
     bool active(Part part) const { return !m_stats[part].disabled && installed(); }
