@@ -30,6 +30,7 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "news",      "rebuilt",  "command center news lists (dropped the duplicates)" },
     { "mediators", "released", "duplicate log window mediators (their window listeners)" },
     { "locks",     "disposed", "lock marker clones of the previous maps" },
+    { "downloads", "reset",    "download try counters after successful downloads" },
 };
 
 static inline bool is_object_atom(Atom a) { return (a & 7) == 1 && (a & ~Atom(7)) != 0; }
@@ -272,6 +273,11 @@ static const GameLayout::Spec SPECS[] = {
     { "LockDisplay3D", "map", GameLayout::SETTER, false, 0xed10b48e35747b57, 0 },
     { "LockDisplay3D", "hideLock", GameLayout::METHOD, false, 0xed10b48e35747b57, 3 },
     { "LockDisplay3D", "_views", GameLayout::FIELD, false, 0xed10b48e35747b57, 0 },
+    { "FileCollectionFinisher", nullptr, GameLayout::CLASS, false, 0x3967c53807e4eb4b, 0 },
+    { "FileCollectionFinisher", "handleFileLoad", GameLayout::METHOD, false, 0x3967c53807e4eb4b, 14 },
+    { "FileCollectionFinisher", "_fileVO", GameLayout::FIELD, false, 0x3967c53807e4eb4b, 8 },
+    { "FileVO", nullptr, GameLayout::CLASS, false, 0x20b4f5caba6a5e1f, 0 },
+    { "FileVO", "numTries", GameLayout::FIELD, false, 0x20b4f5caba6a5e1f, 5 },
 };
 
 // ---- common ----
@@ -394,7 +400,8 @@ void LeakCleaner::tick()
                                                 &LeakCleaner::resolve_zones, &LeakCleaner::resolve_renders,
                                                 &LeakCleaner::resolve_countdowns, &LeakCleaner::resolve_clips,
                                                 &LeakCleaner::resolve_builder, &LeakCleaner::resolve_news,
-                                                &LeakCleaner::resolve_mediators, &LeakCleaner::resolve_locks })
+                                                &LeakCleaner::resolve_mediators, &LeakCleaner::resolve_locks,
+                                                &LeakCleaner::resolve_downloads })
         {
             (this->*resolve)();
             if (!installed())
@@ -1947,4 +1954,36 @@ void LeakCleaner::dispose_lock_views(avm::ScriptObject *display)
             count(LOCKS, 1);
         }
     }
+}
+
+// ---- downloads ----
+
+bool LeakCleaner::resolve_downloads()
+{
+    const char *why = nullptr;
+    avm::VTable *finisher = instance_vtable("FileCollectionFinisher", &why);
+    if (!finisher)
+        return disable(DOWNLOADS, why);
+    avm::VTable *file = instance_vtable("FileVO", &why);
+    if (!file)
+        return disable(DOWNLOADS, why);
+    if (!m_layout.member(finisher->traits, "_fileVO", GameLayout::FIELD)
+        || !m_layout.member(file->traits, "numTries", GameLayout::FIELD))
+        return disable(DOWNLOADS, "FileCollectionFinisher or FileVO members not found");
+    // private, inherited by every finisher class (one method id)
+    avm::MethodEnv *env = hookable(finisher, "handleFileLoad", &why);
+    if (!env)
+        return disable(DOWNLOADS, why);
+    hook_before(env, [this](avm::ScriptObject *finisher, uint32_t, uintptr_t *)
+    {
+        if (!active(DOWNLOADS) || !ours(finisher))
+            return;
+        avm::ScriptObject *file = as_object(read_slot(finisher, "_fileVO"));
+        if (!ours(file) || !is_class(file, "FileVO"))
+            return;
+        const Atom tries = read_slot(file, "numTries");
+        if ((tries & 7) == 6 && (intptr_t(tries) >> 3) > 0 && write_slot(file, "numTries", int_atom(0)))
+            count(DOWNLOADS, 1);
+    });
+    return ready(DOWNLOADS);
 }

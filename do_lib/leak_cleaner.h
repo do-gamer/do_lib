@@ -40,7 +40,7 @@ private:
     {
         TOOLTIPS, SHIPS, TWEENS, VIEWS, MATERIALS, MARKERS, LIGHTS, ROCKETS, ROBOTS, CANNONS, MODELS, POOLS, ZONES,
         RENDERS, COUNTDOWNS, CLIPS, BUILDER, LISTS, NEWS, MEDIATORS, LOCKS,
-        PART_COUNT
+        DOWNLOADS, PART_COUNT
     };
 
     struct Stats
@@ -195,6 +195,14 @@ private:
     // the shown marker (the setter's own first step, hideLock()) and dispose every cached clone.
     bool resolve_locks();
     void dispose_lock_views(avm::ScriptObject *display);
+
+    // downloads (not a leak): the file collection counts a file's download tries on the file's
+    // entry (FileVO.numTries) and never resets it, also after a successful download. Models that
+    // are disposed when unused are downloaded again after map changes, so in a long run the count
+    // passes the 5 tries and the next failed download of that file is final: no retry, and a ship
+    // stays a 2D placeholder until the game reloads. Before the finisher handles a successful
+    // download (handleFileLoad), set the count back to 0.
+    bool resolve_downloads();
     struct
     {
         avm::ScriptObject *screen = nullptr;      // ScreenManager (checked)

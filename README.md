@@ -208,6 +208,7 @@ With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
 | `news` | every command center news reload adds a duplicate of every news to the per-event lists |
 | `mediators` | every map change registers a new log window mediator; the ignored duplicate keeps its listeners on the log window |
 | `locks` | the lock marker clones cached per lock type are dropped on map change without being disposed |
+| `downloads` | not a leak: the game never resets a file's download try counter, so after a few downloads of a model (again after map changes) one failed download is final and the ship stays a 2D placeholder |
 
 `tooltips`, `ships` and `lists` run every 15 s, the others hook the game method where the leak
 starts. If a game update changes the classes a part relies on, it logs
@@ -219,7 +220,7 @@ names (obfuscated) by structure: a fingerprint of each class that renaming doesn
 table against the client:
 
 ```
-[cleaner] layout: 165 of 165 found by name, the structure table finds 165 of them (15218 classes, 30 ms)
+[cleaner] layout: 170 of 170 found by name, the structure table finds 170 of them (15218 classes, 30 ms)
 ```
 
 When a client update changes those classes, the line names them: start once with
