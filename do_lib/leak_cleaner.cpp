@@ -23,7 +23,13 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "pools",     "disposed", "pooled meshes the game dropped" },
     { "zones",     "disposed", "zone tiles and their materials" },
     { "renders",   "cleared",  "stale render list entries (removed 3D objects)" },
-    { "countdowns", "stopped", "countdowns of replaced assembly recipes" },
+    { "countdowns", "stopped", "countdowns of dropped assembly recipes and boosters" },
+    { "clips",     "disposed", "cached laser, rocket and marker meshes the game dropped" },
+    { "builder",   "removed",  "old gate builder log lines" },
+    { "lists",     "cleared",  "stale UI registry entries (renamed components of discarded windows)" },
+    { "news",      "rebuilt",  "command center news lists (dropped the duplicates)" },
+    { "mediators", "released", "duplicate log window mediators (their window listeners)" },
+    { "locks",     "disposed", "lock marker clones of the previous maps" },
 };
 
 static inline bool is_object_atom(Atom a) { return (a & 7) == 1 && (a & ~Atom(7)) != 0; }
@@ -232,6 +238,40 @@ static const GameLayout::Spec SPECS[] = {
     { "AssemblyTimerState", "timer", GameLayout::FIELD, false, 0x7896755cc0bd7dcc, 0 },
     { "BindableCountDown", nullptr, GameLayout::CLASS, false, 0xc04c284c69280fc3, 0 },
     { "BindableCountDown", "stop", GameLayout::METHOD, false, 0xc04c284c69280fc3, 3 },
+    { "BindableCountDown", "_intervalId", GameLayout::FIELD, false, 0xc04c284c69280fc3, 2 },
+    { "BoosterCategory", nullptr, GameLayout::CLASS, false, 0xf7f39d824b4ce165, 0 },
+    { "BoosterCategory", "cleanup", GameLayout::METHOD, false, 0xf7f39d824b4ce165, 5 },
+    { "BoosterCategory", "_activeBooster", GameLayout::FIELD, false, 0xf7f39d824b4ce165, 3 },
+    { "PlayerBoosterItem", nullptr, GameLayout::CLASS, false, 0x7e5668e3c349e53b, 0 },
+    { "PlayerBoosterItem", "countdown", GameLayout::FIELD, false, 0x7e5668e3c349e53b, 0 },
+    { "Helper", nullptr, GameLayout::CLASS, true, 0x5b4f2b65abc93903, 0 },
+    { "Helper", "clearCache", GameLayout::METHOD, true, 0x5b4f2b65abc93903, 1 },
+    { "Helper", "_cache", GameLayout::FIELD, true, 0x5b4f2b65abc93903, 0 },
+    { "LogView", nullptr, GameLayout::CLASS, false, 0x182e7415773ca1b4, 0 },
+    { "LogView", "unshiftOutput", GameLayout::METHOD, false, 0x182e7415773ca1b4, 4 },
+    { "LogView", "historyList", GameLayout::FIELD, false, 0x182e7415773ca1b4, 6 },
+    { "LogView", "historyBars", GameLayout::FIELD, false, 0x182e7415773ca1b4, 7 },
+    { "LogView", "historyInfos", GameLayout::FIELD, false, 0x182e7415773ca1b4, 8 },
+    { "LogView", "_cleanedOutput", GameLayout::FIELD, false, 0x182e7415773ca1b4, 5 },
+    { "MovieClipUtils", nullptr, GameLayout::CLASS, true, 0xe819c07fca3aef92, 0 },
+    { "MovieClipUtils", "removeDisplayObject", GameLayout::METHOD, true, 0xe819c07fca3aef92, 6 },
+    { "UIInstanceRepository", nullptr, GameLayout::CLASS, false, 0xe5c5c88cfa22bac0, 0 },
+    { "UIInstanceRepository", "repositoryInstances", GameLayout::FIELD, true, 0x9a1265e85c3efee3, 0 },
+    { "UIInstanceRepository", "_instances", GameLayout::FIELD, false, 0xe5c5c88cfa22bac0, 0 },
+    { "CommandCenterNewsRepository", nullptr, GameLayout::CLASS, false, 0xb52556c62b224282, 0 },
+    { "CommandCenterNewsRepository", "parseNews", GameLayout::METHOD, false, 0xb52556c62b224282, 8 },
+    { "CommandCenterNewsRepository", "_eventBasedNewsByType", GameLayout::FIELD, false, 0xb52556c62b224282, 4 },
+    { "View", nullptr, GameLayout::CLASS, false, 0x9eedea40ef47fd3d, 0 },
+    { "View", "registerMediator", GameLayout::METHOD, false, 0x9eedea40ef47fd3d, 4 },
+    { "View", "mediatorMap", GameLayout::FIELD, false, 0x9eedea40ef47fd3d, 3 },
+    { "Mediator", nullptr, GameLayout::CLASS, false, 0x9ec2b4a7550e2d03, 0 },
+    { "Mediator", "mediatorName", GameLayout::FIELD, false, 0x9ec2b4a7550e2d03, 1 },
+    { "LogWindowMediator", nullptr, GameLayout::CLASS, false, 0x64d4ceb54186048f, 0 },
+    { "LogWindowMediator", "onRemove", GameLayout::METHOD, false, 0x64d4ceb54186048f, 2 },
+    { "LockDisplay3D", nullptr, GameLayout::CLASS, false, 0xed10b48e35747b57, 0 },
+    { "LockDisplay3D", "map", GameLayout::SETTER, false, 0xed10b48e35747b57, 0 },
+    { "LockDisplay3D", "hideLock", GameLayout::METHOD, false, 0xed10b48e35747b57, 3 },
+    { "LockDisplay3D", "_views", GameLayout::FIELD, false, 0xed10b48e35747b57, 0 },
 };
 
 // ---- common ----
@@ -254,6 +294,8 @@ void LeakCleaner::reset()
     m_views = {};
     m_lights = {};
     m_render_passes.clear();
+    m_builder = {};
+    m_lists = {};
     m_cannon_shot = nullptr;
 }
 
@@ -328,6 +370,9 @@ void LeakCleaner::tick()
         prune_ship_listeners();
         if (!installed())
             return;
+        prune_list_items();
+        if (!installed())
+            return;
     }
 
     // the others hook the game method where the leak starts, once
@@ -340,7 +385,9 @@ void LeakCleaner::tick()
                                                 &LeakCleaner::resolve_robots, &LeakCleaner::resolve_cannons,
                                                 &LeakCleaner::resolve_models, &LeakCleaner::resolve_pools,
                                                 &LeakCleaner::resolve_zones, &LeakCleaner::resolve_renders,
-                                                &LeakCleaner::resolve_countdowns })
+                                                &LeakCleaner::resolve_countdowns, &LeakCleaner::resolve_clips,
+                                                &LeakCleaner::resolve_builder, &LeakCleaner::resolve_news,
+                                                &LeakCleaner::resolve_mediators, &LeakCleaner::resolve_locks })
         {
             (this->*resolve)();
             if (!installed())
@@ -590,6 +637,20 @@ std::vector<avm::ScriptObject *> LeakCleaner::vector_objects(avm::ScriptObject *
 // capacity, key/value pairs after the block's first word; empty key 0, deleted key 4; measured)
 bool LeakCleaner::dictionary_values(avm::ScriptObject *dict, std::vector<avm::ScriptObject *> &out)
 {
+    std::vector<std::pair<Atom, Atom>> entries;
+    if (!dictionary_entries(dict, entries))
+        return false;
+    for (auto &[key, value] : entries)
+    {
+        if (avm::ScriptObject *object = as_object(value))
+            out.push_back(object);
+    }
+    return true;
+}
+
+// Key and value atoms of a Dictionary (same layout as dictionary_values)
+bool LeakCleaner::dictionary_entries(avm::ScriptObject *dict, std::vector<std::pair<Atom, Atom>> &out)
+{
     if (!ours(dict) || !is_class(dict, "Dictionary"))
         return false;
     avm::GC *gc = m_game.m_gc;
@@ -609,8 +670,7 @@ bool LeakCleaner::dictionary_values(avm::ScriptObject *dict, std::vector<avm::Sc
     {
         if (atoms[i] == 0 || atoms[i] == 4)
             continue; // empty / deleted key
-        if (avm::ScriptObject *value = as_object(atoms[i + 1]))
-            out.push_back(value);
+        out.emplace_back(atoms[i], atoms[i + 1]);
     }
     return true;
 }
@@ -1486,6 +1546,27 @@ bool LeakCleaner::resolve_countdowns()
         stop_countdown(as_object(read_slot(recipe, "_state")), "timer");
     });
     hook_before(dispose, [this](avm::ScriptObject *state, uint32_t, uintptr_t *) { stop_countdown(state, "timer"); });
+
+    // boosters: optional, the recipes are cleaned without them
+    avm::VTable *category = instance_vtable("BoosterCategory", &why);
+    avm::MethodEnv *cleanup = category && m_layout.member(category->traits, "_activeBooster", GameLayout::FIELD)
+        ? hookable(category, "cleanup", &why) : nullptr;
+    if (!cleanup)
+        utils::log("[cleaner: countdowns] not cleaned: boosters ({})\n", category ? why : "BoosterCategory not found");
+    else
+    {
+        // BoosterCategory.cleanup() empties the category's active boosters: their countdowns
+        hook_before(cleanup, [this](avm::ScriptObject *category, uint32_t, uintptr_t *)
+        {
+            if (!active(COUNTDOWNS) || !ours(category))
+                return;
+            for (avm::ScriptObject *item : vector_objects(as_object(read_slot(category, "_activeBooster"))))
+            {
+                if (ours(item) && is_class(item, "PlayerBoosterItem"))
+                    stop_countdown(item, "countdown");
+            }
+        });
+    }
     return ready(COUNTDOWNS);
 }
 
@@ -1498,9 +1579,365 @@ void LeakCleaner::stop_countdown(avm::ScriptObject *owner, const char *field)
     avm::ScriptObject *countdown = as_object(read_slot(owner, field));
     if (!ours(countdown) || !is_class(countdown, "BindableCountDown"))
         return;
+    // only a running one (an item in several lists comes more than once)
+    const Atom interval = read_slot(countdown, "_intervalId");
+    if ((interval & 7) == 6 && (intptr_t(interval) >> 3) == 0)
+        return;
     if (uint32_t stop = method_of(countdown, "stop"))
     {
         countdown->call(stop);
         count(COUNTDOWNS, 1);
+    }
+}
+
+// ---- clips ----
+
+bool LeakCleaner::resolve_clips()
+{
+    const char *why = nullptr;
+    avm::ScriptObject *cls = class_object("Helper", &why);
+    if (!cls)
+        return disable(CLIPS, why);
+    if (!slot_name(cls, "_cache"))
+        return disable(CLIPS, "Helper._cache not found");
+    avm::MethodEnv *env = hookable(cls->vtable, "clearCache", &why);   // static
+    if (!env)
+        return disable(CLIPS, why);
+    hook_before(env, [this](avm::ScriptObject *helper_class, uint32_t, uintptr_t *) { dispose_cached_clips(helper_class); });
+    return ready(CLIPS);
+}
+
+// Runs before Helper.clearCache(): Mesh.dispose() takes each cached prototype off its static
+// geometry and material (what nothing in the game does for them)
+void LeakCleaner::dispose_cached_clips(avm::ScriptObject *helper_class)
+{
+    if (!active(CLIPS) || !ours(helper_class))
+        return;
+    std::vector<avm::ScriptObject *> cached;
+    if (!dictionary_values(as_object(read_slot(helper_class, "_cache")), cached))
+        return;
+    // the cache keeps them alive until clearCache() empties it, after us
+    for (avm::ScriptObject *mesh : cached)
+    {
+        if (!installed())
+            return;
+        if (!ours(mesh) || !is_class(mesh, "Mesh"))
+            continue;
+        if (uint32_t dispose = method_of(mesh, "dispose"))
+        {
+            mesh->call(dispose);
+            count(CLIPS, 1);
+        }
+    }
+}
+
+// ---- builder ----
+
+bool LeakCleaner::resolve_builder()
+{
+    const char *why = nullptr;
+    avm::VTable *ivtable = instance_vtable("LogView", &why);
+    if (!ivtable)
+        return disable(BUILDER, why);
+    for (const char *field : { "historyList", "historyBars", "historyInfos" })
+    {
+        if (!m_layout.member(ivtable->traits, field, GameLayout::FIELD))
+            return disable(BUILDER, "LogView fields not found");
+    }
+    // the game's MovieClipUtils.removeDisplayObject(clip): removeChild from its parent, if any
+    avm::ScriptObject *utils_class = class_object("MovieClipUtils", &why);
+    if (!utils_class)
+        return disable(BUILDER, why);
+    m_builder.remove_index = method_of(utils_class, "removeDisplayObject");   // static
+    if (!m_builder.remove_index)
+        return disable(BUILDER, "MovieClipUtils.removeDisplayObject not found");
+    m_builder.clip_utils = utils_class;
+    avm::MethodEnv *env = hookable(ivtable, "unshiftOutput", &why);   // private
+    if (!env)
+        return disable(BUILDER, why);
+    hook_before(env, [this](avm::ScriptObject *log, uint32_t, uintptr_t *) { trim_builder_log(log); });
+    return ready(BUILDER);
+}
+
+// The dense atoms of an Array (its storage a block of our GC), false if it isn't one
+bool LeakCleaner::array_atoms(avm::ScriptObject *array, std::vector<Atom> &out)
+{
+    if (!ours(array) || !is_class(array, "Array"))
+        return false;
+    auto *list = reinterpret_cast<avm::Array *>(array);
+    if (!list->data || avm::get_block_header(list->data)->gc != m_game.m_gc)
+        return false;
+    // dense storage: ListData { vtable, uint32 len, ..., Atom entries[] }
+    const uint32_t dense_len = *reinterpret_cast<uint32_t *>(reinterpret_cast<uintptr_t>(list->data) + 8);
+    const uint32_t n = std::min(list->size, dense_len);
+    out.assign(&(*list)[0], &(*list)[0] + n);
+    return true;
+}
+
+// Runs before LogView.unshiftOutput() (each new line of the builder's log)
+void LeakCleaner::trim_builder_log(avm::ScriptObject *log)
+{
+    // as many lines as the game's own log window keeps (LogWindowMediator.MAX_MESSAGES), trimmed
+    // in batches
+    static constexpr size_t KEEP = 25, TRIM_AT = 50;
+    auto &f = m_builder;
+    if (!active(BUILDER) || !ours(log))
+        return;
+    avm::ScriptObject *list = as_object(read_slot(log, "historyList"));
+    avm::ScriptObject *bars_array = as_object(read_slot(log, "historyBars"));
+    avm::ScriptObject *infos_array = as_object(read_slot(log, "historyInfos"));
+    std::vector<Atom> bars, infos;
+    if (!ours(list) || !array_atoms(bars_array, bars) || !array_atoms(infos_array, infos)
+        || bars.size() != infos.size() || bars.size() <= TRIM_AT)
+        return;
+    if (!ours(f.clip_utils))
+        return;
+    // the oldest lines first in both arrays (pushed): their clips leave the list, through the
+    // game's own helper (it checks the parent first)
+    const size_t drop = bars.size() - KEEP;
+    for (size_t i = 0; i < drop; i++)
+    {
+        avm::ScriptObject *bar = as_object(bars[i]);
+        // the method's own code takes a typed object argument as a pointer, not an atom
+        if (bar && ours(bar))
+            f.clip_utils->call(f.remove_index, bar);
+        if (!installed())
+            return;
+    }
+    // both arrays keep the same newest entries (the game reads them in step)
+    avm::MethodEnv *env = f.clip_utils->vtable->methods[f.remove_index];
+    auto *new_bars = reinterpret_cast<avm::ScriptObject *>(flash_stuff::newarray(env, uint32_t(KEEP), bars.data() + drop));
+    auto *new_infos = reinterpret_cast<avm::ScriptObject *>(flash_stuff::newarray(env, uint32_t(KEEP), infos.data() + drop));
+    if (!ours(new_bars) || !ours(new_infos))
+        return;
+    write_slot(log, "historyBars", reinterpret_cast<Atom>(new_bars) | 1);
+    write_slot(log, "historyInfos", reinterpret_cast<Atom>(new_infos) | 1);
+    // the labels cache (_cleanedOutput: hash -> cleaned text) only grows too: a new empty one,
+    // the game fills it again for the lines it shows
+    auto *new_cache = reinterpret_cast<avm::ScriptObject *>(flash_stuff::newarray(env, 0, nullptr));
+    if (ours(new_cache))
+        write_slot(log, "_cleanedOutput", reinterpret_cast<Atom>(new_cache) | 1);
+    count(BUILDER, drop);
+}
+
+// ---- lists ----
+
+bool LeakCleaner::resolve_lists()
+{
+    auto &f = m_lists;
+    f.resolved = true;
+    const char *why = nullptr;
+    avm::ScriptObject *cls = class_object("UIInstanceRepository", &why);
+    if (!cls)
+        return disable(LISTS, why);
+    avm::VTable *ivtable = cls->vtable->ivtable;
+    if (!ivtable || !slot_name(cls, "repositoryInstances") || !m_layout.member(ivtable->traits, "_instances", GameLayout::FIELD))
+        return disable(LISTS, "UIInstanceRepository members not found");
+    // DisplayObject.stage and .name, read only on the repository's components
+    f.stage_mn = public_qname(m_game.m_const_pool, "", "stage");
+    f.name_mn = public_qname(m_game.m_const_pool, "", "name");
+    if (!f.stage_mn || !f.name_mn)
+        return disable(LISTS, "public 'stage' or 'name' not found");
+    f.repository_class = cls;
+    return ready(LISTS);
+}
+
+static inline bool is_string_atom(Atom a) { return (a & 7) == 2 && (a & ~Atom(7)) != 0; }
+
+// obj's class is Flash's DisplayObject or derives from it (stage and name are its getters: read
+// them on anything else and the VM throws)
+bool LeakCleaner::is_display_object(avm::ScriptObject *obj)
+{
+    static const char DISPLAY_OBJECT[] = "DisplayObject?";   // m_class_checks key
+    check_caches();
+    const LookupKey key { obj->vtable->traits, DISPLAY_OBJECT };
+    auto it = m_class_checks.find(key);
+    if (it == m_class_checks.end())
+    {
+        bool is = false;
+        avm::Traits *t = obj->vtable->traits;
+        for (int depth = 0; t && depth < 32 && !is; t = t->base, depth++)
+            is = t->name() == "DisplayObject" && t->ns && t->ns->get_uri() == "flash.display";
+        it = m_class_checks.emplace(key, is).first;
+    }
+    return it->second;
+}
+
+void LeakCleaner::prune_list_items()
+{
+    auto &f = m_lists;
+    if (!active(LISTS) || !m_game.m_main)
+        return;
+    if (!f.resolved && !resolve_lists())
+        return;
+    if (!f.repository_class)
+        return;
+    // UIInstanceRepository.repositoryInstances: module name -> repository
+    std::vector<avm::ScriptObject *> repositories;
+    if (!dictionary_values(as_object(read_slot(f.repository_class, "repositoryInstances")), repositories))
+        return;
+    uint64_t cleared = 0;
+    for (avm::ScriptObject *repository : repositories)
+    {
+        if (!ours(repository) || !is_class(repository, "UIInstanceRepository"))
+            continue;
+        avm::ScriptObject *instances = as_object(read_slot(repository, "_instances"));
+        std::vector<std::pair<Atom, Atom>> entries;
+        if (!dictionary_entries(instances, entries))
+            continue;
+        // collect first: the writes change the dictionary we read
+        std::vector<avm::String *> stale;
+        for (auto &[key, value] : entries)
+        {
+            avm::ScriptObject *component = as_object(value);
+            if (!is_string_atom(key) || !component || !ours(component) || !is_display_object(component))
+                continue;
+            if (flash_stuff::get_property(component, f.stage_mn) != NULL_ATOM)
+                continue;   // on the stage
+            const Atom name = flash_stuff::get_property(component, f.name_mn);
+            auto *key_string = reinterpret_cast<avm::String *>(key & ~Atom(7));
+            if (is_string_atom(name)
+                && reinterpret_cast<avm::String *>(name & ~Atom(7))->read() == key_string->read())
+                continue;   // still registered under its own name
+            stale.push_back(key_string);
+        }
+        for (avm::String *key : stale)
+        {
+            if (!installed())
+                return;
+            // repository[key] = null, through the VM: the public QName of that key
+            avm::Multiname mn = *f.stage_mn;
+            mn.name = key;
+            flash_stuff::set_property(instances, &mn, NULL_ATOM);
+            cleared++;
+        }
+    }
+    count(LISTS, cleared);
+}
+
+// ---- news ----
+
+bool LeakCleaner::resolve_news()
+{
+    const char *why = nullptr;
+    avm::VTable *ivtable = instance_vtable("CommandCenterNewsRepository", &why);
+    if (!ivtable)
+        return disable(NEWS, why);
+    if (!m_layout.member(ivtable->traits, "_eventBasedNewsByType", GameLayout::FIELD))
+        return disable(NEWS, "CommandCenterNewsRepository._eventBasedNewsByType not found");
+    avm::MethodEnv *env = hookable(ivtable, "parseNews", &why);   // private
+    if (!env)
+        return disable(NEWS, why);
+    // before parseNews(): a new empty map (an Array: a dynamic object like the {} it replaces)
+    hook_before(env, [this, env](avm::ScriptObject *repository, uint32_t, uintptr_t *)
+    {
+        if (!active(NEWS) || !ours(repository))
+            return;
+        auto *map = reinterpret_cast<avm::ScriptObject *>(flash_stuff::newarray(env, 0, nullptr));
+        if (ours(map) && write_slot(repository, "_eventBasedNewsByType", reinterpret_cast<Atom>(map) | 1))
+            count(NEWS, 1);
+    });
+    return ready(NEWS);
+}
+
+// ---- mediators ----
+
+bool LeakCleaner::resolve_mediators()
+{
+    const char *why = nullptr;
+    avm::VTable *view = instance_vtable("View", &why);
+    if (!view)
+        return disable(MEDIATORS, why);
+    avm::VTable *log = instance_vtable("LogWindowMediator", &why);
+    if (!log)
+        return disable(MEDIATORS, why);
+    if (!m_layout.member(view->traits, "mediatorMap", GameLayout::FIELD)
+        || !m_layout.member(log->traits, "mediatorName", GameLayout::FIELD)
+        || !m_layout.member(log->traits, "onRemove", GameLayout::METHOD))
+        return disable(MEDIATORS, "View or LogWindowMediator members not found");
+    // the map's keys are public names: any public QName, given the mediator's name
+    m_public_mn = public_qname(m_game.m_const_pool, "", "name");
+    if (!m_public_mn)
+        return disable(MEDIATORS, "public 'name' not found");
+    avm::MethodEnv *env = hookable(view, "registerMediator", &why);
+    if (!env)
+        return disable(MEDIATORS, why);
+    hook_before(env, [this](avm::ScriptObject *view, uint32_t argc, uintptr_t *argv)
+    {
+        if (argc >= 1)   // registerMediator(mediator): every mediator, a class check first
+            release_duplicate_mediator(view, avm::remove_kind(reinterpret_cast<avm::ScriptObject *>(argv[1])));
+    });
+    return ready(MEDIATORS);
+}
+
+// Runs before View.registerMediator(mediator)
+void LeakCleaner::release_duplicate_mediator(avm::ScriptObject *view, avm::ScriptObject *mediator)
+{
+    if (!active(MEDIATORS) || !ours(view) || !ours(mediator) || !is_class(mediator, "LogWindowMediator"))
+        return;
+    // registerMediator returns without a word when mediatorMap[name] is set: only then
+    avm::ScriptObject *map = as_object(read_slot(view, "mediatorMap"));
+    const Atom name = read_slot(mediator, "mediatorName");
+    if (!ours(map) || !is_string_atom(name))
+        return;
+    avm::Multiname mn = *m_public_mn;
+    mn.name = reinterpret_cast<avm::String *>(name & ~Atom(7));
+    avm::ScriptObject *registered = as_object(flash_stuff::get_property(map, &mn));
+    if (!registered || registered == mediator || !is_class(registered, "LogWindowMediator"))
+        return;
+    if (uint32_t on_remove = method_of(mediator, "onRemove"))
+    {
+        mediator->call(on_remove);
+        count(MEDIATORS, 1);
+    }
+}
+
+// ---- locks ----
+
+bool LeakCleaner::resolve_locks()
+{
+    const char *why = nullptr;
+    avm::VTable *ivtable = instance_vtable("LockDisplay3D", &why);
+    if (!ivtable)
+        return disable(LOCKS, why);
+    if (!m_layout.member(ivtable->traits, "_views", GameLayout::FIELD)
+        || !m_layout.member(ivtable->traits, "hideLock", GameLayout::METHOD))
+        return disable(LOCKS, "LockDisplay3D members not found");
+    avm::MethodEnv *env = hookable(ivtable, "map", &why, GameLayout::SETTER);
+    if (!env)
+        return disable(LOCKS, why);
+    hook_before(env, [this](avm::ScriptObject *display, uint32_t, uintptr_t *)
+    {
+        dispose_lock_views(display);
+    });
+    return ready(LOCKS);
+}
+
+// Runs before LockDisplay3D.set map(map) (each map change), which drops the cache (_views:
+// lock type -> ParticleGroup clone)
+void LeakCleaner::dispose_lock_views(avm::ScriptObject *display)
+{
+    if (!active(LOCKS) || !ours(display) || !is_class(display, "LockDisplay3D"))
+        return;
+    std::vector<avm::ScriptObject *> views;
+    if (!dictionary_values(as_object(read_slot(display, "_views")), views) || views.empty())
+        return;
+    // the shown clone leaves the display first: disposed while shown, it would take its parent
+    // away from the setter's own hideLock() (parent.removeChild). A second hideLock() does nothing.
+    const uint32_t hide = method_of(display, "hideLock");
+    if (!hide)
+        return;
+    display->call(hide);
+    for (avm::ScriptObject *group : views)
+    {
+        if (!installed())
+            return;
+        if (!ours(group) || !is_class(group, "ParticleGroup"))
+            continue;
+        if (uint32_t dispose = method_of(group, "dispose"))
+        {
+            group->call(dispose);   // its own animator and meshes; the shared geometry stays
+            count(LOCKS, 1);
+        }
     }
 }

@@ -39,7 +39,8 @@ private:
     enum Part
     {
         TOOLTIPS, SHIPS, TWEENS, VIEWS, MATERIALS, MARKERS, LIGHTS, ROCKETS, ROBOTS, CANNONS, MODELS, POOLS, ZONES,
-        RENDERS, COUNTDOWNS, PART_COUNT
+        RENDERS, COUNTDOWNS, CLIPS, BUILDER, LISTS, NEWS, MEDIATORS, LOCKS,
+        PART_COUNT
     };
 
     struct Stats
@@ -151,6 +152,48 @@ private:
     // whose ship left the map with the game's own Slot.remove().
     bool resolve_ships();
     void prune_ship_listeners();
+
+    // lists: setting a name of a component of the game's UI framework registers it in
+    // UIInstanceRepository under that name, and only dispose() unregisters it, by the name it has
+    // then. A component renamed after it registered (every list item renderer: a generated name
+    // first, its template's name after) keeps its old entry forever, and windows rebuilt without
+    // disposing their lists (expedition, monthly deluxe, ...) leave all their renderers, with
+    // labels, buttons and bitmaps, pinned there. Every 15 s clear the entries whose key is no
+    // longer the name of their component, for components off the stage (repository[key] = null:
+    // the repository counts null as no entry; unregister() would go by the current name).
+    bool resolve_lists();
+    void prune_list_items();
+    bool dictionary_entries(avm::ScriptObject *dict, std::vector<std::pair<Atom, Atom>> &out);
+    bool is_display_object(avm::ScriptObject *obj);
+    struct
+    {
+        avm::ScriptObject *repository_class = nullptr;   // UIInstanceRepository (class object)
+        avm::Multiname *stage_mn = nullptr;              // public DisplayObject.stage
+        avm::Multiname *name_mn = nullptr;               // public DisplayObject.name
+        bool resolved = false;
+    } m_lists;
+
+    // news: CommandCenterNewsRepository parses the news XML again on every reload: the news by name
+    // are replaced, but the lists of news per event type (_eventBasedNewsByType) get every news
+    // pushed again, a full set of duplicate definitions (with their XML) per reload. Before each
+    // parseNews() give it a new empty map: the parse fills it from the new XML.
+    bool resolve_news();
+
+    // mediators: every hero init (each map change) registers a new LogWindowMediator. PureMVC
+    // ignores a mediator whose name is registered already, but the new one's constructor has added
+    // its listeners to the game's log window, which then keeps every one of them. Before
+    // View.registerMediator() of a LogWindowMediator whose name is taken by another one, call the
+    // new one's own onRemove(): it takes its listeners off the window (only its own).
+    bool resolve_mediators();
+    void release_duplicate_mediator(avm::ScriptObject *view, avm::ScriptObject *mediator);
+    avm::Multiname *m_public_mn = nullptr;   // a public QName: copied with another name for map lookups
+
+    // locks: LockDisplay3D caches a clone of the lock marker particles per lock type, and every
+    // map change (set map) starts a new cache without disposing the old one. The clones share the
+    // global marker's geometries and materials, which keep them registered. Before set map, hide
+    // the shown marker (the setter's own first step, hideLock()) and dispose every cached clone.
+    bool resolve_locks();
+    void dispose_lock_views(avm::ScriptObject *display);
     struct
     {
         avm::ScriptObject *screen = nullptr;      // ScreenManager (checked)
@@ -284,8 +327,35 @@ private:
     // countdown's own handler that stops the interval at zero, so it never stops. Each running
     // interval keeps its countdown alive and fires every second. Stop() the countdown before the
     // recipe's type is replaced, before a recipe is removed and before AssemblyTimerState.dispose().
+    // The same for the active boosters (PlayerBoosterItem, hours left): BoosterModel.cleanup() on
+    // every connection change drops them all, the server sends them again as new items. Stop()
+    // their countdowns before BoosterCategory.cleanup() empties each category's active list.
     bool resolve_countdowns();
     void stop_countdown(avm::ScriptObject *owner, const char *field);
+
+    // clips: Helper.movieclip2mesh() keeps one prototype mesh per resource (lasers, rockets, the
+    // out of range marker: each on its class' static plane geometry, with its own material and
+    // texture) and returns clones of it. Helper.clearCache() (every map change) only deletes the
+    // cache entries: the prototypes stay registered on the static geometries forever, and the next
+    // shot of each kind makes a new one. Right before clearCache() dispose the cached prototypes
+    // (their clones keep the material until they go).
+    bool resolve_clips();
+    void dispose_cached_clips(avm::ScriptObject *helper_class);
+
+    // builder: the galaxy gate builder's log (LogView) adds a line for every spin result (a
+    // movie clip with its own clips, text field and tooltip) and never removes one: hundreds an
+    // hour while the bot builds gates. Before a new line (unshiftOutput), past 50 lines keep the
+    // newest 25 (as many as the game's own log window keeps): the old clips leave the list (their
+    // tooltips go with the tooltips part), its labels cache starts over, both
+    // line arrays keep the same newest entries, and the game lays out the rest right after.
+    bool resolve_builder();
+    void trim_builder_log(avm::ScriptObject *log);
+    bool array_atoms(avm::ScriptObject *array, std::vector<Atom> &out);
+    struct
+    {
+        avm::ScriptObject *clip_utils = nullptr;  // MovieClipUtils (class object: statics)
+        uint32_t remove_index = 0;                // vtable index of MovieClipUtils.removeDisplayObject
+    } m_builder;
 
     Darkorbit &m_game;
 };

@@ -194,9 +194,15 @@ game thread, using the game's own methods. At start it logs the parts it runs
 | `pools` | pooled rocket meshes are never disposed when the game clears its pools (map change) |
 | `zones` | poison/radiation zone tiles and their materials are never disposed |
 | `renders` | render list entries past the last frame keep removed 3D objects alive |
-| `countdowns` | countdowns of replaced assembly recipes keep running (and alive) forever |
+| `countdowns` | countdowns of dropped assembly recipes and boosters keep running (and alive) |
+| `clips` | the cached laser, rocket and marker meshes are dropped on map change without being disposed |
+| `builder` | the gate builder's log keeps a line (clip, text, tooltip) for every spin result |
+| `lists` | UI components renamed after they registered (list items) stay in the UI registry under their old name |
+| `news` | every command center news reload adds a duplicate of every news to the per-event lists |
+| `mediators` | every map change registers a new log window mediator; the ignored duplicate keeps its listeners on the log window |
+| `locks` | the lock marker clones cached per lock type are dropped on map change without being disposed |
 
-`tooltips` and `ships` run every 15 s, the others hook the game method where the leak
+`tooltips`, `ships` and `lists` run every 15 s, the others hook the game method where the leak
 starts. If a game update changes the classes a part relies on, it logs
 `[cleaner: <part>] disabled: <reason>` and stays off.
 
@@ -206,7 +212,7 @@ names (obfuscated) by structure: a fingerprint of each class that renaming doesn
 table against the client:
 
 ```
-[cleaner] layout: 114 of 114 found by name, the structure table finds 114 of them (15218 classes, 29 ms)
+[cleaner] layout: 165 of 165 found by name, the structure table finds 165 of them (15218 classes, 30 ms)
 ```
 
 When a client update changes those classes, the line names them: start once with
