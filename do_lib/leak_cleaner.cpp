@@ -174,6 +174,13 @@ static const GameLayout::Spec SPECS[] = {
     { "CompiledPass", "_passes", GameLayout::FIELD, false, 0x5d37dc7ff96defc0, 0 },
     { "MaterialPassBase", "_material", GameLayout::FIELD, false, 0x84b9c4374cd2ffd4, 0 },
     { "MaterialPassBase", "dispose", GameLayout::METHOD, false, 0x84b9c4374cd2ffd4, 0 },
+    { "MaterialPassBase", nullptr, GameLayout::CLASS, false, 0x84b9c4374cd2ffd4, 0 },
+    { "MaterialPassBase", "lightPicker", GameLayout::SETTER, false, 0x84b9c4374cd2ffd4, 8 },
+    { "MaterialPassBase", "_lightPicker", GameLayout::FIELD, false, 0x84b9c4374cd2ffd4, 18 },
+    { "ShaderMethodSetup", nullptr, GameLayout::CLASS, false, 0x5b55639081010ccf, 0 },
+    { "ShaderMethodSetup", "removeMethod", GameLayout::METHOD, false, 0x5b55639081010ccf, 8 },
+    { "ShadingMethodBase", nullptr, GameLayout::CLASS, false, 0x114916b75f903d72, 0 },
+    { "ShadingMethodBase", "_passes", GameLayout::FIELD, false, 0x114916b75f903d72, 1 },
     { "Rocket3D", nullptr, GameLayout::CLASS, false, 0x85ab94322ff54450, 0 },
     { "Rocket3D", "disposeThis", GameLayout::METHOD, false, 0x85ab94322ff54450, 3 },
     { "Rocket3D", "_heatSeekingMesh", GameLayout::FIELD, false, 0x85ab94322ff54450, 18 },
@@ -1244,7 +1251,60 @@ bool LeakCleaner::resolve_lights()
                    single.size() == 1 ? "fields not found" : "class not found");
 
     hook_before(env, [this](avm::ScriptObject *material, uint32_t, uintptr_t *) { release_light_listener(material); });
+    // removed shader methods: optional, disposed materials are cleaned without it
+    if (!hook_removed_method_passes(&why))
+        utils::log("[cleaner: lights] not cleaned: removed shader methods ({})\n", why);
     return ready(LIGHTS);
+}
+
+bool LeakCleaner::hook_removed_method_passes(const char **why)
+{
+    avm::VTable *setup = instance_vtable("ShaderMethodSetup", why);
+    if (!setup)
+        return false;
+    const auto &pass = m_layout.classes("MaterialPassBase");
+    const auto &method = m_layout.classes("ShadingMethodBase");
+    const GameLayout::Binding *setter = pass.size() == 1 ? m_layout.member(pass[0], "lightPicker", GameLayout::SETTER) : nullptr;
+    if (!setter || !m_layout.member(pass[0], "_lightPicker", GameLayout::FIELD))
+    {
+        *why = "MaterialPassBase.lightPicker not found";
+        return false;
+    }
+    if (method.size() != 1 || !m_layout.member(method[0], "_passes", GameLayout::FIELD))
+    {
+        *why = "ShadingMethodBase._passes not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(setup, "removeMethod", why);
+    if (!env)
+        return false;
+    m_lights.pass_setter_mn = setter->name;
+    hook_before(env, [this](avm::ScriptObject *, uint32_t argc, uintptr_t *argv)
+    {
+        if (argc >= 1)   // removeMethod(method): a typed argument, a pointer
+            release_method_passes(avm::remove_kind(reinterpret_cast<avm::ScriptObject *>(argv[1])));
+    });
+    return true;
+}
+
+// Runs before ShaderMethodSetup.removeMethod(method), the one way a shader method leaves a material
+// (single-pass screen pass, multi-pass effects pass). The method's own passes (an outline's
+// OutlinePass) got the light picker when the shader was compiled; the compiled pass only rebuilds
+// its list without them, so they stay registered on the shared light picker with their material.
+// pass.lightPicker = null removes the listener; a method added again gets the light picker again.
+void LeakCleaner::release_method_passes(avm::ScriptObject *method)
+{
+    if (!active(LIGHTS) || !ours(method) || !m_lights.pass_setter_mn)
+        return;
+    for (avm::ScriptObject *pass : vector_objects(as_object(read_slot(method, "_passes"))))
+    {
+        if (!installed())
+            return;
+        if (!ours(pass) || !is_object_atom(read_slot(pass, "_lightPicker")))
+            continue;
+        flash_stuff::set_property(pass, m_lights.pass_setter_mn, NULL_ATOM);
+        count(LIGHTS, 1);
+    }
 }
 
 // Runs before MaterialBase.dispose() (any material)

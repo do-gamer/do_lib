@@ -279,15 +279,21 @@ private:
     //   with. The passes of its shader methods (outline) get the light picker when the shader is
     //   compiled, so a material never rendered since (the material managers' prototypes) leaves
     //   them registered: dispose its screen pass' method passes that are not in its own list.
+    // And any material: a shader method removed from it (the outline an effect adds to a ship's
+    // material, removed when the effect ends) keeps its passes on the light picker, and through
+    // them the material. Right before ShaderMethodSetup.removeMethod(), clear their light picker.
     bool resolve_lights();
     void release_light_listener(avm::ScriptObject *material);
     bool dispose_method_passes(avm::ScriptObject *material, const char *pass_field);
+    bool hook_removed_method_passes(const char **why);
+    void release_method_passes(avm::ScriptObject *method);
     struct
     {
         avm::Traits *multi_pass = nullptr;        // MultiPassMaterialBase (instance traits)
         avm::Multiname *setter_mn = nullptr;      // MultiPassMaterialBase.lightPicker (setter)
         avm::Traits *single_pass = nullptr;       // SinglePassMaterialBase (instance traits), optional
         bool effects_pass = false;                // MultiPassMaterialBase._effectsPass found
+        avm::Multiname *pass_setter_mn = nullptr; // MaterialPassBase.lightPicker (setter)
     } m_lights;
 
     // rockets: heat seeking rockets (Rocket3D, BezierRocket3D, TripleBezierRocket3D) carry a marker

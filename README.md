@@ -193,7 +193,7 @@ With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
 | `views` | ship 3D views stay registered on shared animation nodes; the HUD view of an ended warning (low HP, radiation) is never taken off the HUD, keeping its effect alive |
 | `materials` | material managers never dispose their prototype material |
 | `markers` | out of range markers are never disposed; an out of range effect that hit the marker limit leaves its empty marker container on the map for good |
-| `lights` | disposed materials stay registered on the shared light picker (x-ray materials, outline passes) |
+| `lights` | disposed materials stay registered on the shared light picker (x-ray materials, outline passes), and so do the passes of shader methods removed from a material (effect outlines) |
 | `rockets` | heat seeking rocket markers are never disposed |
 | `robots` | repair robots' spark effects are never disposed |
 | `cannons` | cannon shot effects stay registered on the attacking ship and the effect views |
@@ -220,7 +220,7 @@ names (obfuscated) by structure: a fingerprint of each class that renaming doesn
 table against the client:
 
 ```
-[cleaner] layout: 187 of 187 found by name, the structure table finds 187 of them (15218 classes, 30 ms)
+[cleaner] layout: 194 of 194 found by name, the structure table finds 194 of them (15218 classes, 30 ms)
 ```
 
 When a client update changes those classes, the line names them: start once with
