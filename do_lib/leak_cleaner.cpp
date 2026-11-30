@@ -167,6 +167,7 @@ static const GameLayout::Spec SPECS[] = {
     { "MultiPassMaterialBase", nullptr, GameLayout::CLASS, false, 0x466d34dc533eb4ec, 0 },
     { "MultiPassMaterialBase", "lightPicker", GameLayout::SETTER, false, 0x466d34dc533eb4ec, 6 },
     { "MultiPassMaterialBase", "_lightPicker", GameLayout::FIELD, false, 0xe80851e68f831e7b, 17 },
+    { "MultiPassMaterialBase", "_effectsPass", GameLayout::FIELD, false, 0x466d34dc533eb4ec, 2 },
     { "SinglePassMaterialBase", nullptr, GameLayout::CLASS, false, 0x9d81e380d13b6695, 0 },
     { "SinglePassMaterialBase", "_screenPass", GameLayout::FIELD, false, 0x9d81e380d13b6695, 0 },
     { "MaterialBase", "_passes", GameLayout::FIELD, false, 0xe80851e68f831e7b, 11 },
@@ -1228,6 +1229,10 @@ bool LeakCleaner::resolve_lights()
 
     m_lights.multi_pass = ivtable->traits;
     m_lights.setter_mn = setter->name;
+    // the effects pass of multi-pass materials: optional, their own light picker is cleaned without it
+    m_lights.effects_pass = m_layout.member(ivtable->traits, "_effectsPass", GameLayout::FIELD) != nullptr;
+    if (!m_lights.effects_pass)
+        utils::log("[cleaner: lights] not cleaned: MultiPassMaterialBase effects pass (field not found)\n");
 
     // single-pass materials: the multi-pass ones are cleaned without them
     const auto &single = m_layout.classes("SinglePassMaterialBase");
@@ -1251,22 +1256,30 @@ void LeakCleaner::release_light_listener(avm::ScriptObject *material)
     avm::Traits *traits = material->vtable->traits;
     if (derives_from(traits, f.multi_pass))
     {
-        if (!is_object_atom(read_slot(material, "_lightPicker")))
-            return;
-        // material.lightPicker = null: the (most derived) setter removes its light picker listener
-        flash_stuff::set_property(material, f.setter_mn, NULL_ATOM);
-        count(LIGHTS, 1);
+        bool any = false;
+        if (is_object_atom(read_slot(material, "_lightPicker")))
+        {
+            // material.lightPicker = null: the (most derived) setter removes its light picker listener
+            flash_stuff::set_property(material, f.setter_mn, NULL_ATOM);
+            any = true;
+        }
+        // the effects pass' method passes (x-ray materials: the outline pass)
+        if (f.effects_pass && installed() && dispose_method_passes(material, "_effectsPass"))
+            any = true;
+        if (any)
+            count(LIGHTS, 1);
     }
-    else if (derives_from(traits, f.single_pass) && dispose_method_passes(material))
+    else if (derives_from(traits, f.single_pass) && dispose_method_passes(material, "_screenPass"))
         count(LIGHTS, 1);
 }
 
-// The method passes of a single-pass material's screen pass that are not in the material's own
-// pass list (MaterialBase.dispose() disposes those): their dispose() removes the light picker
-// listener, as MaterialBase.dispose() would have done
-bool LeakCleaner::dispose_method_passes(avm::ScriptObject *material)
+// The method passes of a material's compiled pass (a single-pass material's screen pass, a
+// multi-pass material's effects pass) that are not in the material's own pass list
+// (MaterialBase.dispose() disposes those): their dispose() removes the light picker listener, as
+// MaterialBase.dispose() would have done
+bool LeakCleaner::dispose_method_passes(avm::ScriptObject *material, const char *pass_field)
 {
-    avm::ScriptObject *screen = as_object(read_slot(material, "_screenPass"));
+    avm::ScriptObject *screen = as_object(read_slot(material, pass_field));
     if (!ours(screen))
         return false;
     const auto passes = vector_objects(as_object(read_slot(screen, "_passes")));

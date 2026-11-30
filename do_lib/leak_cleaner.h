@@ -272,19 +272,22 @@ private:
     // passes, and dispose() misses some of these listeners: the disposed material stays alive with
     // its passes. Right before MaterialBase.dispose():
     // - MultiPassMaterialBase (EntityXRayMaterial: ships drawn with the x-ray shader) never stops
-    //   its own listener: clear lightPicker (its setter removes the listener);
+    //   its own listener: clear lightPicker (its setter removes the listener). Its effects pass'
+    //   method passes (the outline of the x-ray shader) are not always in its own pass list either
+    //   (about 15 an hour in the Eternal Blacklight gate): dispose those as below;
     // - SinglePassMaterialBase (EntityBasicMaterial) disposes only the passes it last rendered
     //   with. The passes of its shader methods (outline) get the light picker when the shader is
     //   compiled, so a material never rendered since (the material managers' prototypes) leaves
     //   them registered: dispose its screen pass' method passes that are not in its own list.
     bool resolve_lights();
     void release_light_listener(avm::ScriptObject *material);
-    bool dispose_method_passes(avm::ScriptObject *material);
+    bool dispose_method_passes(avm::ScriptObject *material, const char *pass_field);
     struct
     {
         avm::Traits *multi_pass = nullptr;        // MultiPassMaterialBase (instance traits)
         avm::Multiname *setter_mn = nullptr;      // MultiPassMaterialBase.lightPicker (setter)
         avm::Traits *single_pass = nullptr;       // SinglePassMaterialBase (instance traits), optional
+        bool effects_pass = false;                // MultiPassMaterialBase._effectsPass found
     } m_lights;
 
     // rockets: heat seeking rockets (Rocket3D, BezierRocket3D, TripleBezierRocket3D) carry a marker

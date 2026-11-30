@@ -220,7 +220,7 @@ names (obfuscated) by structure: a fingerprint of each class that renaming doesn
 table against the client:
 
 ```
-[cleaner] layout: 186 of 186 found by name, the structure table finds 186 of them (15218 classes, 30 ms)
+[cleaner] layout: 187 of 187 found by name, the structure table finds 187 of them (15218 classes, 30 ms)
 ```
 
 When a client update changes those classes, the line names them: start once with
