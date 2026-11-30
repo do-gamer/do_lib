@@ -190,9 +190,9 @@ With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
 | `tooltips` | tooltips of discarded action bar elements, help texts of discarded video windows |
 | `ships` | dead ships kept alive by their HUD's lock listener |
 | `tweens` | finished GreenSock tweens keep their old list links (chains of dead ships) |
-| `views` | ship 3D views stay registered on shared animation nodes |
+| `views` | ship 3D views stay registered on shared animation nodes; the HUD view of an ended warning (low HP, radiation) is never taken off the HUD, keeping its effect alive |
 | `materials` | material managers never dispose their prototype material |
-| `markers` | out of range markers are never disposed |
+| `markers` | out of range markers are never disposed; an out of range effect that hit the marker limit leaves its empty marker container on the map for good |
 | `lights` | disposed materials stay registered on the shared light picker (x-ray materials, outline passes) |
 | `rockets` | heat seeking rocket markers are never disposed |
 | `robots` | repair robots' spark effects are never disposed |
@@ -201,7 +201,7 @@ With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
 | `pools` | pooled rocket meshes are never disposed when the game clears its pools (map change) |
 | `zones` | poison/radiation zone tiles and their materials are never disposed |
 | `renders` | render list entries past the last frame keep removed 3D objects alive |
-| `countdowns` | countdowns of dropped assembly recipes and boosters keep running (and alive) |
+| `countdowns` | countdowns of dropped assembly recipes and boosters keep running (and alive); a countdown (server events, news) that changes its step leaves its old interval running |
 | `clips` | the cached laser, rocket and marker meshes are dropped on map change without being disposed |
 | `builder` | the gate builder's log keeps a line (clip, text, tooltip) for every spin result |
 | `lists` | UI components renamed after they registered (list items) stay in the UI registry under their old name |
@@ -220,7 +220,7 @@ names (obfuscated) by structure: a fingerprint of each class that renaming doesn
 table against the client:
 
 ```
-[cleaner] layout: 170 of 170 found by name, the structure table finds 170 of them (15218 classes, 30 ms)
+[cleaner] layout: 186 of 186 found by name, the structure table finds 186 of them (15218 classes, 30 ms)
 ```
 
 When a client update changes those classes, the line names them: start once with

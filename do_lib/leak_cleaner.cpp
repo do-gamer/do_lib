@@ -12,9 +12,9 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "tooltips",  "removed",  "tooltips of objects off the stage" },
     { "ships",     "released", "dead ships kept by their HUD's lock listener" },
     { "tweens",    "unlinked", "finished tweens" },
-    { "views",     "released", "disposed ship views from shared animations" },
+    { "views",     "released", "disposed ship views from shared animations, ended warning views left on the HUD" },
     { "materials", "disposed", "prototype materials of freed managers" },
-    { "markers",   "disposed", "out of range markers" },
+    { "markers",   "disposed", "out of range markers and empty marker containers" },
     { "lights",    "released", "disposed materials from the light picker" },
     { "rockets",   "disposed", "heat seeking rocket markers" },
     { "robots",    "disposed", "repair robot sparks" },
@@ -23,7 +23,7 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "pools",     "disposed", "pooled meshes the game dropped" },
     { "zones",     "disposed", "zone tiles and their materials" },
     { "renders",   "cleared",  "stale render list entries (removed 3D objects)" },
-    { "countdowns", "stopped", "countdowns of dropped assembly recipes and boosters" },
+    { "countdowns", "stopped", "countdowns of dropped assembly recipes and boosters, replaced countdown intervals" },
     { "clips",     "disposed", "cached laser, rocket and marker meshes the game dropped" },
     { "builder",   "removed",  "old gate builder log lines" },
     { "lists",     "cleared",  "stale UI registry entries (renamed components of discarded windows)" },
@@ -278,6 +278,23 @@ static const GameLayout::Spec SPECS[] = {
     { "FileCollectionFinisher", "_fileVO", GameLayout::FIELD, false, 0x3967c53807e4eb4b, 8 },
     { "FileVO", nullptr, GameLayout::CLASS, false, 0x20b4f5caba6a5e1f, 0 },
     { "FileVO", "numTries", GameLayout::FIELD, false, 0x20b4f5caba6a5e1f, 5 },
+    { "AlertEffect2D", nullptr, GameLayout::CLASS, false, 0x2bdc4886e31ecacd, 0 },
+    { "AlertEffect2D", "disposeView", GameLayout::METHOD, false, 0x2bdc4886e31ecacd, 2 },
+    { "MapView3D", nullptr, GameLayout::CLASS, false, 0x225e8d5f06930588, 0 },
+    { "MapView3D", "load", GameLayout::METHOD, false, 0x225e8d5f06930588, 5 },
+    { "MapView3D", "_updatables", GameLayout::FIELD, false, 0x225e8d5f06930588, 31 },
+    { "OutOfRangeEffect3D", "_limiterParent", GameLayout::FIELD, false, 0xbc16627a589fd537, 4 },
+    { "ObjectContainer3D", "dispose", GameLayout::METHOD, false, 0xf93ba495825dd1e2, 16 },
+    { "BindableSmartCountDown", nullptr, GameLayout::CLASS, false, 0xd8b9bcb69b3f8c10, 0 },
+    { "BindableSmartCountDown", "updateStepSize", GameLayout::METHOD, false, 0xd8b9bcb69b3f8c10, 0 },
+    { "BindableSmartCountDown", "stop", GameLayout::METHOD, false, 0xd8b9bcb69b3f8c10, 3 },
+    { "BindableSmartCountDown", "_intervalId", GameLayout::FIELD, false, 0xd8b9bcb69b3f8c10, 2 },
+    { "BindableSmartCountDown", "_stepsInMilisecs", GameLayout::FIELD, false, 0xd8b9bcb69b3f8c10, 0 },
+    { "BindableSmartCountDown", "_factorToMilis", GameLayout::FIELD, false, 0xd8b9bcb69b3f8c10, 4 },
+    // BindableInt has the same structure as BindableNumber: both classes in the table, same key
+    { "BindableNumber", nullptr, GameLayout::CLASS, false, 0x7b2ecbfe1ca58975, 0 },
+    { "BindableInt", nullptr, GameLayout::CLASS, false, 0x7b2ecbfe1ca58975, 0 },
+    { "BindableNumber", "_value", GameLayout::FIELD, false, 0x7b2ecbfe1ca58975, 3 },
 };
 
 // ---- common ----
@@ -1008,6 +1025,9 @@ bool LeakCleaner::resolve_views()
     m_views.handler_mn = handler->name;
     m_views.event_class = events;
     hook_before(env, [this](avm::ScriptObject *view, uint32_t, uintptr_t *) { release_view_listeners(view); });
+    // warning views: optional, the ship views are cleaned without them
+    if (!hook_alert_views(&why))
+        utils::log("[cleaner: views] not cleaned: warning views ({})\n", why);
     return ready(VIEWS);
 }
 
@@ -1048,6 +1068,36 @@ void LeakCleaner::release_view_listeners(avm::ScriptObject *view)
     count(VIEWS, 1);
 }
 
+bool LeakCleaner::hook_alert_views(const char **why)
+{
+    avm::VTable *ivtable = instance_vtable("AlertEffect2D", why);
+    if (!ivtable)
+        return false;
+    avm::ScriptObject *utils_class = class_object("MovieClipUtils", why);
+    if (!utils_class)
+        return false;
+    m_views.remove_index = method_of(utils_class, "removeDisplayObject");   // static
+    if (!m_views.remove_index)
+    {
+        *why = "MovieClipUtils.removeDisplayObject not found";
+        return false;
+    }
+    m_views.clip_utils = utils_class;
+    avm::MethodEnv *env = hookable(ivtable, "disposeView", why);
+    if (!env)
+        return false;
+    // Before AlertEffect2D.disposeView(): the rest of it (text listener off, the text's fade out,
+    // the warning loop killed) works the same on the view off the HUD; the text goes at once.
+    hook_before(env, [this](avm::ScriptObject *view, uint32_t, uintptr_t *)
+    {
+        if (!active(VIEWS) || !ours(view) || !is_class(view, "AlertEffect2D") || !ours(m_views.clip_utils))
+            return;
+        m_views.clip_utils->call(m_views.remove_index, view);
+        count(VIEWS, 1);
+    });
+    return true;
+}
+
 // ---- materials ----
 
 bool LeakCleaner::resolve_materials()
@@ -1081,12 +1131,18 @@ void LeakCleaner::dispose_material_prototype(avm::ScriptObject *manager)
 bool LeakCleaner::resolve_markers()
 {
     // private
-    return hook_classes(MARKERS, { { "OutOfRangeEffect3D", "removeAndCount" } }, {},
-                        [this](avm::ScriptObject *, uint32_t argc, uintptr_t *argv)
+    if (!hook_classes(MARKERS, { { "OutOfRangeEffect3D", "removeAndCount" } }, {},
+                      [this](avm::ScriptObject *, uint32_t argc, uintptr_t *argv)
     {
         if (argc >= 1)   // removeAndCount(mesh, type)
             dispose_marker(avm::remove_kind(reinterpret_cast<avm::ScriptObject *>(argv[1])));
-    });
+    }))
+        return false;
+    // empty containers: optional, the markers are cleaned without it
+    const char *why = nullptr;
+    if (!hook_empty_limiters(&why))
+        utils::log("[cleaner: markers] not cleaned: empty containers ({})\n", why);
+    return true;
 }
 
 // Runs before OutOfRangeEffect3D.removeAndCount(mesh): Mesh.dispose() takes it off its parent (what
@@ -1100,6 +1156,58 @@ void LeakCleaner::dispose_marker(avm::ScriptObject *mesh)
         return;
     mesh->call(dispose);
     count(MARKERS, 1);
+}
+
+bool LeakCleaner::hook_empty_limiters(const char **why)
+{
+    avm::VTable *view = instance_vtable("MapView3D", why);
+    if (!view)
+        return false;
+    avm::VTable *effect = instance_vtable("OutOfRangeEffect3D", why);
+    if (!effect)
+        return false;
+    if (!m_layout.member(view->traits, "_updatables", GameLayout::FIELD)
+        || !m_layout.member(effect->traits, "_limiterParent", GameLayout::FIELD))
+    {
+        *why = "MapView3D or OutOfRangeEffect3D members not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(view, "load", why);
+    if (!env)
+        return false;
+    hook_before(env, [this](avm::ScriptObject *view, uint32_t, uintptr_t *)
+    {
+        drop_empty_limiters(view);
+    });
+    return true;
+}
+
+// Runs before MapView3D.load(map), which drops every updatable (an out of range effect isn't
+// disposable, it's just dropped)
+void LeakCleaner::drop_empty_limiters(avm::ScriptObject *view)
+{
+    if (!active(MARKERS) || !ours(view) || !is_class(view, "MapView3D"))
+        return;
+    for (avm::ScriptObject *effect : vector_objects(as_object(read_slot(view, "_updatables"))))
+    {
+        if (!installed())
+            return;
+        if (!ours(effect) || !is_class(effect, "OutOfRangeEffect3D"))
+            continue;
+        avm::ScriptObject *limiter = as_object(read_slot(effect, "_limiterParent"));
+        avm::ScriptObject *children = ours(limiter) ? as_object(read_slot(limiter, "_children")) : nullptr;
+        // a container with a marker on it goes with that marker's removeAndCount()
+        if (!ours(children) || !vector_objects(children).empty()
+            || memory::read<uint32_t>(reinterpret_cast<uintptr_t>(children) + offsets::vector_length) != 0)
+            continue;
+        // ObjectContainer3D.dispose() only takes it off its parent; a marker still due (33 or 660 ms
+        // after the effect began) goes on the detached container and its removeAndCount() still runs
+        if (uint32_t dispose = method_of(limiter, "dispose"))
+        {
+            limiter->call(dispose);
+            count(MARKERS, 1);
+        }
+    }
 }
 
 // ---- lights ----
@@ -1581,6 +1689,9 @@ bool LeakCleaner::resolve_countdowns()
             }
         });
     }
+    // replaced intervals: optional too
+    if (!hook_replaced_intervals(&why))
+        utils::log("[cleaner: countdowns] not cleaned: replaced intervals ({})\n", why);
     return ready(COUNTDOWNS);
 }
 
@@ -1596,6 +1707,78 @@ void LeakCleaner::stop_countdown(avm::ScriptObject *owner, const char *field)
     // only a running one (an item in several lists comes more than once)
     const Atom interval = read_slot(countdown, "_intervalId");
     if ((interval & 7) == 6 && (intptr_t(interval) >> 3) == 0)
+        return;
+    if (uint32_t stop = method_of(countdown, "stop"))
+    {
+        countdown->call(stop);
+        count(COUNTDOWNS, 1);
+    }
+}
+
+// Value of a Number atom (an int or a double atom); false for anything else
+static bool number_value(Atom a, double &out)
+{
+    if ((a & 7) == 6)   // kIntptrType
+    {
+        out = double(intptr_t(a) >> 3);
+        return true;
+    }
+    if ((a & 7) == 7 && (a & ~Atom(7)) != 0)   // kDoubleType: pointer to the double
+    {
+        out = memory::read<double>(a & ~Atom(7));
+        return true;
+    }
+    return false;
+}
+
+bool LeakCleaner::hook_replaced_intervals(const char **why)
+{
+    avm::VTable *ivtable = instance_vtable("BindableSmartCountDown", why);
+    if (!ivtable)
+        return false;
+    for (const char *field : { "_intervalId", "_stepsInMilisecs", "_factorToMilis", "_value" })
+    {
+        if (!m_layout.member(ivtable->traits, field, GameLayout::FIELD))
+        {
+            *why = "BindableSmartCountDown fields not found";
+            return false;
+        }
+    }
+    if (!m_layout.member(ivtable->traits, "stop", GameLayout::METHOD))
+    {
+        *why = "BindableSmartCountDown.stop not found";
+        return false;
+    }
+    // private
+    avm::MethodEnv *env = hookable(ivtable, "updateStepSize", why);
+    if (!env)
+        return false;
+    hook_before(env, [this](avm::ScriptObject *countdown, uint32_t, uintptr_t *)
+    {
+        stop_replaced_interval(countdown);
+    });
+    return true;
+}
+
+// Runs before BindableSmartCountDown.updateStepSize(), on every value change (each tick). The step
+// period is a day while more than a year is left, an hour while more than a day is left, else a
+// second. Only a running countdown whose period is about to change is stopped (clearInterval, id 0);
+// updateStepSize() and handleValueChanged() then start the new interval as before.
+void LeakCleaner::stop_replaced_interval(avm::ScriptObject *countdown)
+{
+    if (!active(COUNTDOWNS) || !ours(countdown) || !is_class(countdown, "BindableSmartCountDown"))
+        return;
+    double interval = 0, value = 0, factor = 0, period = 0;
+    if (!number_value(read_slot(countdown, "_intervalId"), interval) || interval == 0)
+        return;
+    if (!number_value(read_slot(countdown, "_value"), value)
+        || !number_value(read_slot(countdown, "_factorToMilis"), factor)
+        || !number_value(read_slot(countdown, "_stepsInMilisecs"), period))
+        return;
+    constexpr double SEC = 1000, HOUR = SEC * 3600, DAY = HOUR * 24, YEAR = DAY * 365;
+    const double left = value * factor;   // NaN compares false, as in the game
+    const double next = left > YEAR ? DAY : left > DAY ? HOUR : SEC;
+    if (next == period)
         return;
     if (uint32_t stop = method_of(countdown, "stop"))
     {

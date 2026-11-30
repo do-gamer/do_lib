@@ -203,6 +203,7 @@ private:
     // stays a 2D placeholder until the game reloads. Before the finisher handles a successful
     // download (handleFileLoad), set the count back to 0.
     bool resolve_downloads();
+
     struct
     {
         avm::ScriptObject *screen = nullptr;      // ScreenManager (checked)
@@ -227,12 +228,21 @@ private:
     // the animation completes: never for the looping idle animation. Every ship view ever shown
     // stays alive (meshes, materials) while its model is loaded. Before PrefabView3D.dispose()
     // remove the view's listener from the nodes of its animators' animation sets.
+    // And the HUD view of a warning effect (low HP, radiation: AlertEffect2D) is added to the HUD
+    // container when the effect starts. When it ends, the effects manager calls the view's
+    // disposeView() and drops it, but nothing takes it off the container: unlike the other effect
+    // views (AbstractEffect2D) it doesn't remove itself. The empty Sprite stays on the HUD for
+    // good, and through it its AlertEffect, one pair per warning. Before disposeView(), take the
+    // view off its parent (the game's MovieClipUtils.removeDisplayObject).
     bool resolve_views();
     void release_view_listeners(avm::ScriptObject *view);
+    bool hook_alert_views(const char **why);
     struct
     {
         avm::Multiname *handler_mn = nullptr;     // PrefabView3D.handleAnimPlaybackComplete (private)
         avm::ScriptObject *event_class = nullptr; // AnimationStateEvent$ (PLAYBACK_COMPLETE)
+        avm::ScriptObject *clip_utils = nullptr;  // MovieClipUtils (class object: statics)
+        uint32_t remove_index = 0;                // vtable index of MovieClipUtils.removeDisplayObject
     } m_views;
 
     // materials: PrefabMaterialManager (one per 3D model in use) builds a prototype material only
@@ -247,8 +257,16 @@ private:
     // three marker meshes per event on its static shared plane and takes them off the screen
     // after 2 s (removeAndCount) without disposing them: each stays registered with the static
     // geometry and the shared material forever. Dispose the marker right before removeAndCount().
+    // The effect also puts an empty marker container on the game world and itself on the map
+    // view's updatables; the last marker's removeAndCount() takes the container off again. When the
+    // per-type marker limit is reached, the effect adds none, so nothing takes it off: the next map
+    // change drops the effect from the updatables and the empty container stays on the game world
+    // for good (~20 an hour in gates). Before MapView3D.load() (the map change), dispose the empty
+    // containers of the effects it drops.
     bool resolve_markers();
     void dispose_marker(avm::ScriptObject *mesh);
+    bool hook_empty_limiters(const char **why);
+    void drop_empty_limiters(avm::ScriptObject *view);
 
     // lights: away3d's materials listen to the shared light picker for light changes through their
     // passes, and dispose() misses some of these listeners: the disposed material stays alive with
@@ -339,8 +357,15 @@ private:
     // The same for the active boosters (PlayerBoosterItem, hours left): BoosterModel.cleanup() on
     // every connection change drops them all, the server sends them again as new items. Stop()
     // their countdowns before BoosterCategory.cleanup() empties each category's active list.
+    // And a BindableSmartCountDown (server events, command center news and categories) ticks by a
+    // day, an hour or a second, depending on the time left. When the step changes,
+    // updateStepSize() drops its interval id without clearInterval and a new interval starts: the
+    // old one keeps running for good, and keeps the countdown and its owner alive after the game
+    // drops them. Before updateStepSize(), when the step is about to change, stop() the countdown.
     bool resolve_countdowns();
     void stop_countdown(avm::ScriptObject *owner, const char *field);
+    bool hook_replaced_intervals(const char **why);
+    void stop_replaced_interval(avm::ScriptObject *countdown);
 
     // clips: Helper.movieclip2mesh() keeps one prototype mesh per resource (lasers, rockets, the
     // out of range marker: each on its class' static plane geometry, with its own material and
