@@ -15,7 +15,7 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "views",     "released", "disposed ship views from shared animations, ended warning views left on the HUD" },
     { "materials", "disposed", "prototype materials of freed managers" },
     { "markers",   "disposed", "out of range markers and empty marker containers" },
-    { "lights",    "released", "disposed materials from the light picker" },
+    { "lights",    "released", "disposed materials and dropped particle templates from the light picker" },
     { "rockets",   "disposed", "heat seeking rocket markers" },
     { "robots",    "disposed", "repair robot sparks" },
     { "cannons",   "released", "cannon shot effects (made one-shot)" },
@@ -307,6 +307,12 @@ static const GameLayout::Spec SPECS[] = {
     { "MapEntity", "removeTrait", GameLayout::METHOD, false, 0x6afc1cfa32c3a2b8, 5 },
     { "TimerIconTrait", nullptr, GameLayout::CLASS, false, 0x2417a5b655eccc80, 0 },
     { "TimerIconTrait", "seconds", GameLayout::FIELD, false, 0x2417a5b655eccc80, 0 },
+    { "ParticlesLoader", nullptr, GameLayout::CLASS, false, 0x4984e419043ffda8, 0 },
+    { "ParticlesLoader", "reset", GameLayout::METHOD, false, 0x4984e419043ffda8, 0 },
+    { "ParticlesLoader", "_loaders", GameLayout::FIELD, false, 0x9808d44bc6fae188, 0 },
+    { "Loader3D", nullptr, GameLayout::CLASS, false, 0x5237c0fb406e6b9b, 0 },
+    { "MaterialBase", "_owners", GameLayout::FIELD, false, 0xe80851e68f831e7b, 7 },
+    { "SubMesh", "_parentMesh", GameLayout::FIELD, false, 0x11ee28d3a2226b56, 1 },
 };
 
 // ---- common ----
@@ -701,8 +707,26 @@ bool LeakCleaner::dictionary_entries(avm::ScriptObject *dict, std::vector<std::p
     const uintptr_t table = table_at ? memory::read<uintptr_t>(reinterpret_cast<uintptr_t>(dict) + table_at) : 0;
     if (!table || avm::get_block_header(reinterpret_cast<void *>(table))->gc != gc)
         return false;
-    const uintptr_t block = memory::read<uintptr_t>(table + offsets::hashtable_atoms) & ~uintptr_t(7);
-    const uint8_t log_capacity = memory::read<uint8_t>(table + offsets::hashtable_log_capacity);
+    return hashtable_entries(table + offsets::hashtable_atoms, out);
+}
+
+// Key and value atoms of a plain Object's dynamic properties ({ a: 1, ... }): the object holds its
+// InlineHashtable itself, at traits->hashTableOffset (a Dictionary holds a pointer to one there)
+bool LeakCleaner::object_entries(avm::ScriptObject *obj, std::vector<std::pair<Atom, Atom>> &out)
+{
+    if (!ours(obj) || !is_class(obj, "Object"))
+        return false;
+    const uint32_t table_at = obj->vtable->traits->hashTableOffset;
+    return table_at && hashtable_entries(reinterpret_cast<uintptr_t>(obj) + table_at, out);
+}
+
+// Key and value atoms of the InlineHashtable at table: atoms block | 3 flag bits, then the u8 log
+// capacity (offsets are from the HeapHashtable holding one); the block: vptr, then key/value pairs
+bool LeakCleaner::hashtable_entries(uintptr_t table, std::vector<std::pair<Atom, Atom>> &out)
+{
+    avm::GC *gc = m_game.m_gc;
+    const uintptr_t block = memory::read<uintptr_t>(table) & ~uintptr_t(7);
+    const uint8_t log_capacity = memory::read<uint8_t>(table + offsets::hashtable_log_capacity - offsets::hashtable_atoms);
     const size_t capacity = log_capacity ? size_t(1) << (log_capacity - 1) : 0;
     if (!block || log_capacity > 24 || avm::get_block_header(reinterpret_cast<void *>(block))->gc != gc
         || offsets::hashtable_first_atom + capacity * sizeof(Atom)
@@ -1258,6 +1282,9 @@ bool LeakCleaner::resolve_lights()
     // removed shader methods: optional, disposed materials are cleaned without it
     if (!hook_removed_method_passes(&why))
         utils::log("[cleaner: lights] not cleaned: removed shader methods ({})\n", why);
+    // dropped particle templates: optional too
+    if (!hook_dropped_particle_templates(&why))
+        utils::log("[cleaner: lights] not cleaned: dropped particle templates ({})\n", why);
     return ready(LIGHTS);
 }
 
@@ -1366,6 +1393,141 @@ bool LeakCleaner::dispose_method_passes(avm::ScriptObject *material, const char 
         }
     }
     return any;
+}
+
+bool LeakCleaner::hook_dropped_particle_templates(const char **why)
+{
+    avm::VTable *loader = instance_vtable("ParticlesLoader", why);
+    if (!loader)
+        return false;
+    if (!m_layout.member(loader->traits, "_loaders", GameLayout::FIELD))
+    {
+        *why = "ParticlesLoader._loaders not found";
+        return false;
+    }
+    if (m_layout.classes("Loader3D").size() != 1)
+    {
+        *why = "Loader3D not found";
+        return false;
+    }
+    for (const char *field : { "_children", "_material", "_owners", "_parentMesh" })
+    {
+        if (!m_layout.known(field, GameLayout::FIELD))
+        {
+            *why = "a template field not found (ObjectContainer3D._children, Mesh._material, "
+                   "MaterialBase._owners, SubMesh._parentMesh)";
+            return false;
+        }
+    }
+    avm::MethodEnv *env = hookable(loader, "reset", why);
+    if (!env)
+        return false;
+    hook_before(env, [this](avm::ScriptObject *loader, uint32_t argc, uintptr_t *argv)
+    {
+        // reset(lifetime:uint): a typed argument comes as the method takes it, a 32-bit number
+        if (argc >= 1)
+            release_dropped_templates(loader, static_cast<uint32_t>(argv[1]));
+    });
+    return true;
+}
+
+// Runs before ParticlesLoader.reset(lifetime) (World3D.reset(), at every map load: each revive on
+// the same map too). reset() drops the cache entries (_loaders: url -> { loader, promise, url,
+// lifetime }) of that lifetime or shorter; updateMaterials() gave the shared particle light picker
+// to their templates' light meshes, and nothing takes it back: the picker's listeners keep each
+// dropped template for the session. material.lightPicker = null (its setter removes the passes'
+// listeners), as dispose() would; the template isn't used again (the next load makes a new one).
+void LeakCleaner::release_dropped_templates(avm::ScriptObject *loader, uint32_t lifetime)
+{
+    // World3D's lifetimes: 0 use counter, 1 map, 2 global; anything else isn't a reset we know
+    if (!active(LIGHTS) || !ours(loader) || !m_lights.setter_mn || lifetime > 2)
+        return;
+    std::vector<std::pair<Atom, Atom>> cache;
+    if (!dictionary_entries(as_object(read_slot(loader, "_loaders")), cache))
+        return;
+    std::vector<avm::ScriptObject *> materials;   // the cache keeps them alive until reset() runs
+    size_t kept = 0;
+    for (auto &[url, value] : cache)
+    {
+        std::vector<std::pair<Atom, Atom>> entry;
+        if (!object_entries(as_object(value), entry))
+            continue;
+        avm::ScriptObject *loader3d = nullptr;
+        Atom entry_lifetime = 0;
+        for (auto &[name, v] : entry)
+        {
+            if ((v & 7) == 6)   // an int atom: the lifetime, the entry's only number
+                entry_lifetime = v;
+            else if (avm::ScriptObject *o = as_object(v); ours(o) && is_class(o, "Loader3D"))
+                loader3d = o;
+        }
+        // reset() drops an entry if entry.lifetime <= lifetime
+        if (loader3d && entry_lifetime && (intptr_t(entry_lifetime) >> 3) <= intptr_t(lifetime))
+            template_materials(loader3d, materials, kept);
+    }
+    for (avm::ScriptObject *material : materials)
+    {
+        if (!installed())
+            return;
+        flash_stuff::set_property(material, m_lights.setter_mn, NULL_ATOM);
+        count(LIGHTS, 1);
+    }
+    if (kept)
+        utils::log("[cleaner: lights] {} light picker material(s) of dropped particle templates still "
+                   "used by a copy: kept\n", kept);
+}
+
+// The materials with a light picker of a cached template (the Loader3D's first ParticleGroup child,
+// as handleLoadComplete() takes it, and its meshes), if only the template's meshes use them: a
+// ParticleGroup copy shares its meshes' materials (Mesh.clone()), the owners are the meshes or
+// their sub meshes. One a copy still uses is counted in kept.
+void LeakCleaner::template_materials(avm::ScriptObject *loader3d, std::vector<avm::ScriptObject *> &out,
+                                     size_t &kept)
+{
+    avm::ScriptObject *group = nullptr;
+    for (avm::ScriptObject *child : vector_objects(as_object(read_slot(loader3d, "_children"))))
+    {
+        if (ours(child) && is_class(child, "ParticleGroup"))
+        {
+            group = child;
+            break;
+        }
+    }
+    if (!group)
+        return; // still loading (or failed): no light picker given yet
+    std::vector<avm::ScriptObject *> meshes;
+    for (avm::ScriptObject *child : vector_objects(as_object(read_slot(group, "_children"))))
+    {
+        if (ours(child) && is_class(child, "Mesh"))
+            meshes.push_back(child);
+    }
+    auto is_template_mesh = [&](avm::ScriptObject *mesh)
+    {
+        return mesh && std::find(meshes.begin(), meshes.end(), mesh) != meshes.end();
+    };
+    for (avm::ScriptObject *mesh : meshes)
+    {
+        avm::ScriptObject *material = as_object(read_slot(mesh, "_material"));
+        if (!ours(material) || !is_object_atom(read_slot(material, "_lightPicker"))
+            || std::find(out.begin(), out.end(), material) != out.end())
+            continue;
+        bool own = true;
+        for (avm::ScriptObject *owner : vector_objects(as_object(read_slot(material, "_owners"))))
+        {
+            if (!ours(owner))
+                continue;
+            avm::ScriptObject *of = is_class(owner, "Mesh") ? owner : as_object(read_slot(owner, "_parentMesh"));
+            if (!is_template_mesh(of))
+            {
+                own = false;
+                break;
+            }
+        }
+        if (own)
+            out.push_back(material);
+        else
+            kept++;
+    }
 }
 
 // ---- rockets ----

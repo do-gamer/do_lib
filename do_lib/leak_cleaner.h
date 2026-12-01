@@ -165,6 +165,9 @@ private:
     bool resolve_lists();
     void prune_list_items();
     bool dictionary_entries(avm::ScriptObject *dict, std::vector<std::pair<Atom, Atom>> &out);
+    // key and value atoms of a plain Object's dynamic properties; false if it isn't one as expected
+    bool object_entries(avm::ScriptObject *obj, std::vector<std::pair<Atom, Atom>> &out);
+    bool hashtable_entries(uintptr_t table, std::vector<std::pair<Atom, Atom>> &out);
     bool is_display_object(avm::ScriptObject *obj);
     struct
     {
@@ -282,11 +285,19 @@ private:
     // And any material: a shader method removed from it (the outline an effect adds to a ship's
     // material, removed when the effect ends) keeps its passes on the light picker, and through
     // them the material. Right before ShaderMethodSetup.removeMethod(), clear their light picker.
+    // And the particle templates: ParticlesLoader gives the particle light picker to the materials
+    // of a template's light meshes, and a map reset (every revive) drops the map's templates from
+    // its cache without taking them off: the picker keeps each one (its meshes, geometries,
+    // animation data, about 2 MB) for the session. Right before ParticlesLoader.reset(), clear the
+    // light picker of the materials it drops, unless a copy of the template still uses them.
     bool resolve_lights();
     void release_light_listener(avm::ScriptObject *material);
     bool dispose_method_passes(avm::ScriptObject *material, const char *pass_field);
     bool hook_removed_method_passes(const char **why);
     void release_method_passes(avm::ScriptObject *method);
+    bool hook_dropped_particle_templates(const char **why);
+    void release_dropped_templates(avm::ScriptObject *loader, uint32_t lifetime);
+    void template_materials(avm::ScriptObject *loader3d, std::vector<avm::ScriptObject *> &out, size_t &kept);
     struct
     {
         avm::Traits *multi_pass = nullptr;        // MultiPassMaterialBase (instance traits)
