@@ -23,7 +23,7 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "pools",     "disposed", "pooled meshes the game dropped" },
     { "zones",     "disposed", "zone tiles and their materials" },
     { "renders",   "cleared",  "stale render list entries (removed 3D objects)" },
-    { "countdowns", "stopped", "countdowns of dropped assembly recipes and boosters, replaced countdown intervals" },
+    { "countdowns", "stopped", "countdowns of dropped assembly recipes and boosters, replaced countdown intervals, removed timer icons" },
     { "clips",     "disposed", "cached laser, rocket and marker meshes the game dropped" },
     { "builder",   "removed",  "old gate builder log lines" },
     { "lists",     "cleared",  "stale UI registry entries (renamed components of discarded windows)" },
@@ -303,6 +303,10 @@ static const GameLayout::Spec SPECS[] = {
     { "BindableNumber", nullptr, GameLayout::CLASS, false, 0x7b2ecbfe1ca58975, 0 },
     { "BindableInt", nullptr, GameLayout::CLASS, false, 0x7b2ecbfe1ca58975, 0 },
     { "BindableNumber", "_value", GameLayout::FIELD, false, 0x7b2ecbfe1ca58975, 3 },
+    { "MapEntity", nullptr, GameLayout::CLASS, false, 0x6afc1cfa32c3a2b8, 0 },
+    { "MapEntity", "removeTrait", GameLayout::METHOD, false, 0x6afc1cfa32c3a2b8, 5 },
+    { "TimerIconTrait", nullptr, GameLayout::CLASS, false, 0x2417a5b655eccc80, 0 },
+    { "TimerIconTrait", "seconds", GameLayout::FIELD, false, 0x2417a5b655eccc80, 0 },
 };
 
 // ---- common ----
@@ -1765,6 +1769,9 @@ bool LeakCleaner::resolve_countdowns()
     // replaced intervals: optional too
     if (!hook_replaced_intervals(&why))
         utils::log("[cleaner: countdowns] not cleaned: replaced intervals ({})\n", why);
+    // removed timer icons: optional too
+    if (!hook_removed_timer_icons(&why))
+        utils::log("[cleaner: countdowns] not cleaned: timer icons ({})\n", why);
     return ready(COUNTDOWNS);
 }
 
@@ -1858,6 +1865,36 @@ void LeakCleaner::stop_replaced_interval(avm::ScriptObject *countdown)
         countdown->call(stop);
         count(COUNTDOWNS, 1);
     }
+}
+
+// A TimerIconTrait (the timer over a battle station, a crate or plague timer) counts down with its
+// own BindableCountDown. The effects take the trait off the entity (MapEntity.removeTrait) but never
+// stop the countdown: its interval keeps the trait alive, and through the changed signal its last
+// TimerIconView, the icon row, the HUD and the entity, until the count reaches 0 (hours for a
+// station's deflector). On the BL maps every revive of the ship left a dead station behind.
+// A removed trait isn't added again (the effects make a new one), so its countdown can stop.
+bool LeakCleaner::hook_removed_timer_icons(const char **why)
+{
+    avm::VTable *trait = instance_vtable("TimerIconTrait", why);
+    if (!trait)
+        return false;
+    if (!m_layout.member(trait->traits, "seconds", GameLayout::FIELD))
+    {
+        *why = "TimerIconTrait.seconds not found";
+        return false;
+    }
+    avm::VTable *entity = instance_vtable("MapEntity", why);
+    avm::MethodEnv *env = entity ? hookable(entity, "removeTrait", why) : nullptr;
+    if (!env)
+        return false;
+    hook_before(env, [this](avm::ScriptObject *, uint32_t argc, uintptr_t *argv)
+    {
+        // arguments come as the method takes them: an object is a pointer, not an atom
+        avm::ScriptObject *removed = argc >= 1 ? avm::remove_kind(reinterpret_cast<avm::ScriptObject *>(argv[1])) : nullptr;
+        if (active(COUNTDOWNS) && ours(removed) && is_class(removed, "TimerIconTrait"))
+            stop_countdown(removed, "seconds");
+    });
+    return true;
 }
 
 // ---- clips ----

@@ -201,7 +201,7 @@ With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
 | `pools` | pooled rocket meshes are never disposed when the game clears its pools (map change) |
 | `zones` | poison/radiation zone tiles and their materials are never disposed |
 | `renders` | render list entries past the last frame keep removed 3D objects alive |
-| `countdowns` | countdowns of dropped assembly recipes and boosters keep running (and alive); a countdown (server events, news) that changes its step leaves its old interval running |
+| `countdowns` | countdowns of dropped assembly recipes and boosters keep running (and alive); a countdown (server events, news) that changes its step leaves its old interval running; a removed timer icon (battle station, crate, plague) keeps counting and keeps its HUD and entity |
 | `clips` | the cached laser, rocket and marker meshes are dropped on map change without being disposed |
 | `builder` | the gate builder's log keeps a line (clip, text, tooltip) for every spin result |
 | `lists` | UI components renamed after they registered (list items) stay in the UI registry under their old name |
@@ -220,7 +220,7 @@ names (obfuscated) by structure: a fingerprint of each class that renaming doesn
 table against the client:
 
 ```
-[cleaner] layout: 194 of 194 found by name, the structure table finds 194 of them (15218 classes, 30 ms)
+[cleaner] layout: 198 of 198 found by name, the structure table finds 198 of them (15218 classes, 30 ms)
 ```
 
 When a client update changes those classes, the line names them: start once with

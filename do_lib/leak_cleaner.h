@@ -375,6 +375,7 @@ private:
     void stop_countdown(avm::ScriptObject *owner, const char *field);
     bool hook_replaced_intervals(const char **why);
     void stop_replaced_interval(avm::ScriptObject *countdown);
+    bool hook_removed_timer_icons(const char **why);
 
     // clips: Helper.movieclip2mesh() keeps one prototype mesh per resource (lasers, rockets, the
     // out of range marker: each on its class' static plane geometry, with its own material and
