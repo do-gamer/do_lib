@@ -201,6 +201,7 @@ With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
 | `countdowns` | countdowns of dropped assembly recipes and boosters keep running (and alive); a countdown (server events, news) that changes its step leaves its old interval running; a removed timer icon (battle station, crate, plague) keeps counting and keeps its HUD and entity |
 | `lists` | UI components renamed after they registered (list items) stay in the UI registry under their old name |
 | `news` | every command center news reload adds a duplicate of every news to the per-event lists |
+| `features` | every map change and revive adds one more space search listener of the features menu (its red dot) and never removes the old ones: each change of the space search data runs all of them |
 | `logs` | the gate builder's log keeps a line (clip, text, tooltip) for every spin result; every map change registers a new log window mediator, and the ignored duplicate keeps its listeners on the log window |
 | `tweens` | finished GreenSock tweens keep their old list links (chains of dead ships) |
 | `downloads` | not a leak: the game never resets a file's download try counter, so after a few downloads of a model (again after map changes) one failed download is final and the ship stays a 2D placeholder |
@@ -216,7 +217,7 @@ names (obfuscated) by structure: a fingerprint of each class that renaming doesn
 table against the client:
 
 ```
-[cleaner] layout: 212 of 212 found by name, the structure table finds 212 of them (15218 classes, 30 ms)
+[cleaner] layout: 223 of 223 found by name, the structure table finds 223 of them (15218 classes, 30 ms)
 ```
 
 When a client update changes those classes, the line names them: start once with

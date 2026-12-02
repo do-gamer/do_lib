@@ -25,6 +25,7 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "countdowns", "stopped", "countdowns of dropped assembly recipes and boosters, replaced countdown intervals, removed timer icons" },
     { "lists",     "cleared",  "stale UI registry entries (renamed components of discarded windows)" },
     { "news",      "rebuilt",  "command center news lists (dropped the duplicates)" },
+    { "features",  "removed",  "duplicate space search listeners of the features menu (one per revive)" },
     { "logs",      "released", "old gate builder log lines, duplicate log window mediators (their window listeners)" },
     { "tweens",    "unlinked", "finished tweens" },
     { "downloads", "reset",    "download try counters after successful downloads" },
@@ -318,6 +319,17 @@ static const GameLayout::Spec SPECS[] = {
     { "ParticleGroup", "_particleMeshes", GameLayout::FIELD, false, 0xc6d51df9fa24fd7b, 1 },
     { "ParticleGroupAnimator", nullptr, GameLayout::CLASS, false, 0xa71062f8c685dbe6, 0 },
     { "ParticleGroupAnimator", "dispose", GameLayout::METHOD, false, 0xa71062f8c685dbe6, 0 },
+    { "FeatureInitCommand", nullptr, GameLayout::CLASS, false, 0x3c2b3b2885d99d5b, 0 },
+    { "FeatureInitCommand", "spaceSearchMissionsData", GameLayout::FIELD, false, 0x3c2b3b2885d99d5b, 0 },
+    { "FeatureInitCommand", "spaceSearchRewardsData", GameLayout::FIELD, false, 0x3c2b3b2885d99d5b, 1 },
+    { "FeatureInitCommand", "spaceSearchUIData", GameLayout::FIELD, false, 0x3c2b3b2885d99d5b, 2 },
+    { "FeatureInitCommand", "onSpaceSearchChanged", GameLayout::METHOD, false, 0x3c2b3b2885d99d5b, 1 },
+    { "TabSpaceSearchMissionsData", nullptr, GameLayout::CLASS, false, 0xbae9006835ea29d4, 0 },
+    { "TabSpaceSearchMissionsData", "changed", GameLayout::FIELD, false, 0xbae9006835ea29d4, 2 },
+    { "TabSpaceSearchRewardsData", nullptr, GameLayout::CLASS, false, 0x341b949384938a74, 0 },
+    { "TabSpaceSearchRewardsData", "changed", GameLayout::FIELD, false, 0x341b949384938a74, 0 },
+    { "SpaceSearchUIData", nullptr, GameLayout::CLASS, false, 0xa7101321443970a7, 0 },
+    { "SpaceSearchUIData", "changed", GameLayout::FIELD, false, 0xa7101321443970a7, 6 },
 };
 
 // ---- common ----
@@ -337,6 +349,7 @@ void LeakCleaner::reset()
     m_cache_generation = avm::cache_generation();
     m_tooltips = {};
     m_ships = {};
+    m_features = {};
     m_tween_lite = nullptr;
     m_views = {};
     m_lights = {};
@@ -439,7 +452,7 @@ void LeakCleaner::tick()
                                                 &LeakCleaner::resolve_meshes, &LeakCleaner::resolve_zones,
                                                 &LeakCleaner::resolve_renders, &LeakCleaner::resolve_countdowns,
                                                 &LeakCleaner::resolve_logs, &LeakCleaner::resolve_news,
-                                                &LeakCleaner::resolve_downloads })
+                                                &LeakCleaner::resolve_features, &LeakCleaner::resolve_downloads })
         {
             (this->*resolve)();
             if (!installed())
@@ -904,27 +917,16 @@ void LeakCleaner::prune_ship_listeners()
     if (!lock || !is_class(lock, "LockManager"))
         return;
     avm::ScriptObject *signal = as_object(read_slot(lock, "targetChanged"));
-    if (!signal || !is_class(signal, "Signal"))
-        return;
 
     // collect first, remove after: Slot.remove() replaces the list. Until its own removal each
     // collected Slot stays in the signal's list, so the GC can't free it meanwhile.
     std::vector<avm::ScriptObject *> stale;
-    uint32_t n = 0;
-    for (avm::ScriptObject *node = as_object(read_slot(signal, "slots")); node && n < 20000; n++)
+    for (avm::ScriptObject *slot : signal_slots(signal))
     {
-        if (!is_class(node, "SlotList") || read_slot(node, "nonEmpty") != avm::TRUE)
-            break; // SlotList.NIL ends the list
-        avm::ScriptObject *slot = as_object(read_slot(node, "head"));
-        node = as_object(read_slot(node, "tail"));
-        if (!slot || !is_class(slot, "Slot") || stale.size() >= 100)
-            continue;
-        avm::ScriptObject *closure = as_object(read_slot(slot, "_listener"));
-        if (!closure || !is_class(closure, "MethodClosure"))
-            continue;
-        // a bound method: its receiver, and the MethodEnv it calls
-        const auto c = reinterpret_cast<uintptr_t>(closure);
-        avm::ScriptObject *display = as_object(*reinterpret_cast<Atom *>(c + offsets::closure_saved_this));
+        if (stale.size() >= 100)
+            break;
+        avm::MethodEnv *env = nullptr;
+        avm::ScriptObject *display = slot_receiver(slot, &env);
         if (!display || !is_class(display, "ShipUpgradeDisplay"))
             continue; // another listener (lock displays, HealthInfoDisplay, ...)
         if (!f.handler_index && !(f.handler_index = method_of(display, "handleLockChanged")))
@@ -932,7 +934,7 @@ void LeakCleaner::prune_ship_listeners()
             disable(SHIPS, "ShipUpgradeDisplay.handleLockChanged not found");
             return;
         }
-        if (*reinterpret_cast<avm::MethodEnv **>(c + offsets::closure_call_env) != display->vtable->methods[f.handler_index])
+        if (env != display->vtable->methods[f.handler_index])
             continue; // another method of the display
         avm::ScriptObject *trait = as_object(read_slot(display, "_trait"));
         avm::ScriptObject *owner = trait ? as_object(read_slot(trait, "_owner")) : nullptr;
@@ -951,6 +953,36 @@ void LeakCleaner::prune_ship_listeners()
     for (avm::ScriptObject *slot : stale)
         slot->call(f.remove_index);   // Slot.remove(): targetChanged.remove(listener)
     count(SHIPS, stale.size());
+}
+
+std::vector<avm::ScriptObject *> LeakCleaner::signal_slots(avm::ScriptObject *signal)
+{
+    std::vector<avm::ScriptObject *> slots;
+    if (!signal || !ours(signal) || !is_class(signal, "Signal"))
+        return slots;
+    // Signal.slots: a linked list of SlotList nodes (head: the Slot, tail: the next node)
+    uint32_t n = 0;
+    for (avm::ScriptObject *node = as_object(read_slot(signal, "slots")); node && n < 20000; n++)
+    {
+        if (!is_class(node, "SlotList") || read_slot(node, "nonEmpty") != avm::TRUE)
+            break; // SlotList.NIL ends the list
+        avm::ScriptObject *slot = as_object(read_slot(node, "head"));
+        node = as_object(read_slot(node, "tail"));
+        if (slot && is_class(slot, "Slot"))
+            slots.push_back(slot);
+    }
+    return slots;
+}
+
+avm::ScriptObject *LeakCleaner::slot_receiver(avm::ScriptObject *slot, avm::MethodEnv **env)
+{
+    avm::ScriptObject *closure = as_object(read_slot(slot, "_listener"));
+    if (!closure || !is_class(closure, "MethodClosure"))
+        return nullptr;
+    // a bound method: its receiver, and the MethodEnv it calls
+    const auto c = reinterpret_cast<uintptr_t>(closure);
+    *env = *reinterpret_cast<avm::MethodEnv **>(c + offsets::closure_call_env);
+    return as_object(*reinterpret_cast<Atom *>(c + offsets::closure_saved_this));
 }
 
 // ---- tweens ----
@@ -2430,6 +2462,86 @@ bool LeakCleaner::resolve_news()
             count(NEWS, 1);
     });
     return ready(NEWS);
+}
+
+// ---- features ----
+
+bool LeakCleaner::resolve_features()
+{
+    const char *why = nullptr;
+    avm::VTable *command = instance_vtable("FeatureInitCommand", &why);
+    if (!command)
+        return disable(FEATURES, why);
+    for (const char *field : { "spaceSearchMissionsData", "spaceSearchRewardsData", "spaceSearchUIData" })
+    {
+        if (!m_layout.member(command->traits, field, GameLayout::FIELD))
+            return disable(FEATURES, "FeatureInitCommand fields not found");
+    }
+    for (const char *data : { "TabSpaceSearchMissionsData", "TabSpaceSearchRewardsData", "SpaceSearchUIData" })
+    {
+        const auto &classes = m_layout.classes(data);
+        if (classes.size() != 1 || !m_layout.member(classes[0], "changed", GameLayout::FIELD))
+            return disable(FEATURES, "space search data classes not found");
+    }
+    avm::MethodEnv *env = hookable(command, "onSpaceSearchChanged", &why);   // private
+    if (!env)
+        return disable(FEATURES, why);
+    hook_before(env, [this](avm::ScriptObject *command, uint32_t, uintptr_t *)
+    {
+        drop_duplicate_feature_listeners(command);
+    });
+    return ready(FEATURES);
+}
+
+// Runs before FeatureInitCommand.onSpaceSearchChanged(): a changed signal of the space search data
+// runs every command listening
+void LeakCleaner::drop_duplicate_feature_listeners(avm::ScriptObject *command)
+{
+    auto &f = m_features;
+    if (!active(FEATURES) || !ours(command) || !is_class(command, "FeatureInitCommand"))
+        return;
+    if (!f.handler_index && !(f.handler_index = method_of(command, "onSpaceSearchChanged")))
+    {
+        disable(FEATURES, "FeatureInitCommand.onSpaceSearchChanged not found");
+        return;
+    }
+    avm::MethodEnv *handler = command->vtable->methods[f.handler_index];
+    for (const char *field : { "spaceSearchMissionsData", "spaceSearchRewardsData", "spaceSearchUIData" })
+    {
+        avm::ScriptObject *data = as_object(read_slot(command, field));
+        if (!data || !ours(data))
+            continue;
+        // collect first, remove after: Slot.remove() replaces the list
+        std::vector<avm::ScriptObject *> others;
+        bool listening = false;
+        for (avm::ScriptObject *slot : signal_slots(as_object(read_slot(data, "changed"))))
+        {
+            avm::MethodEnv *env = nullptr;
+            avm::ScriptObject *receiver = slot_receiver(slot, &env);
+            if (!receiver || env != handler || !is_class(receiver, "FeatureInitCommand"))
+                continue;   // another listener (the space search window, ...)
+            if (receiver == command)
+                listening = true;
+            else
+                others.push_back(slot);
+        }
+        // a dispatch runs the list it started with: a command already removed from this signal
+        // still runs, and must not remove the one that is left
+        if (!listening || others.empty())
+            continue;
+        if (!f.remove_index && !(f.remove_index = method_of(others.front(), "remove")))
+        {
+            disable(FEATURES, "Slot.remove not found");
+            return;
+        }
+        for (avm::ScriptObject *slot : others)
+        {
+            slot->call(f.remove_index);   // Slot.remove(): changed.remove(listener)
+            if (!installed())
+                return;
+        }
+        count(FEATURES, others.size());
+    }
 }
 
 // ---- logs: log window mediators ----

@@ -39,7 +39,7 @@ private:
     enum Part
     {
         SHIPS, MARKERS, PARTICLES, CANNONS, MESHES, MODELS, MATERIALS, LIGHTS, ZONES, RENDERS,   // 3D
-        TOOLTIPS, COUNTDOWNS, LISTS, NEWS, LOGS,                                                // UI
+        TOOLTIPS, COUNTDOWNS, LISTS, NEWS, FEATURES, LOGS,                                      // UI
         TWEENS, DOWNLOADS, PART_COUNT
     };
 
@@ -154,6 +154,11 @@ private:
     // whose ship left the map with the game's own Slot.remove().
     bool resolve_ships();
     void prune_ship_listeners();
+    // the Slots of an osflash Signal (its SlotList walked; none if it isn't one as expected)
+    std::vector<avm::ScriptObject *> signal_slots(avm::ScriptObject *signal);
+    // the receiver of a Slot's listener when it is a bound method, and the MethodEnv it calls
+    // (nullptr for any other listener)
+    avm::ScriptObject *slot_receiver(avm::ScriptObject *slot, avm::MethodEnv **env);
 
     // lists: setting a name of a component of the game's UI framework registers it in
     // UIInstanceRepository under that name, and only dispose() unregisters it, by the name it has
@@ -183,6 +188,21 @@ private:
     // pushed again, a full set of duplicate definitions (with their XML) per reload. Before each
     // parseNews() give it a new empty map: the parse fills it from the new XML.
     bool resolve_news();
+
+    // features: every hero init (map change, revive) the features menu runs a new
+    // FeatureInitCommand for the space search item, which adds its onSpaceSearchChanged to the
+    // changed signals of the three space search data objects (they live as long as the game) and
+    // never removes it: every revive leaves one more command listening, and each change of that
+    // data runs all of them (each one updates the menu's red dot). Before onSpaceSearchChanged() of
+    // a command that still listens, remove the other commands' listeners from its signals with the
+    // game's own Slot.remove(): one is left.
+    bool resolve_features();
+    void drop_duplicate_feature_listeners(avm::ScriptObject *command);
+    struct
+    {
+        uint32_t handler_index = 0;               // vtable index of FeatureInitCommand.onSpaceSearchChanged
+        uint32_t remove_index = 0;                // vtable index of Slot.remove
+    } m_features;
 
     // logs (log window mediators): every hero init (each map change) registers a new LogWindowMediator. PureMVC
     // ignores a mediator whose name is registered already, but the new one's constructor has added
