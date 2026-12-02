@@ -170,49 +170,45 @@ hook activity (JIT verifications, GC chunk frees).
 
 do_lib works around memory leaks of the game client (`do_lib/leak_cleaner.cpp`), on the
 game thread, using the game's own methods. At start it logs the parts it runs
-(`[cleaner] ready: tooltips, ships, ...`), then once a minute one line with what each part
+(`[cleaner] ready: ships, markers, ...`), then once a minute one line with what each part
 released in that minute and the GC heap in use:
 
 ```
-[cleaner] tooltips:1, ships:46, tweens:4225, views:55, renders:262, mediators:1, locks:1 (GC heap 536 MB)
+[cleaner] ships:101, particles:5, renders:262, tooltips:1, logs:1, tweens:4225 (GC heap 536 MB)
 ```
 
 With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
 
 ```
 [cleaner: tweens] unlinked 4225 finished tweens (274346 in total)
-[cleaner: rockets] disposed 1 heat seeking rocket markers (29 in total)
+[cleaner: markers] disposed 1 out of range markers, empty marker containers, heat seeking rocket markers (29 in total)
 [cleaner] GC heap used 536 MB
 ```
 
 | Part | Leak |
 |---|---|
-| `tooltips` | tooltips of discarded action bar elements, help texts of discarded video windows |
-| `ships` | dead ships kept alive by their HUD's lock listener |
-| `tweens` | finished GreenSock tweens keep their old list links (chains of dead ships) |
-| `views` | ship 3D views stay registered on shared animation nodes; the HUD view of an ended warning (low HP, radiation) is never taken off the HUD, keeping its effect alive |
-| `materials` | material managers never dispose their prototype material |
-| `markers` | out of range markers are never disposed; an out of range effect that hit the marker limit leaves its empty marker container on the map for good |
-| `lights` | disposed materials stay registered on the shared light picker (x-ray materials, outline passes), and so do the passes of shader methods removed from a material (effect outlines); a particle template the cache drops at a map reset (every revive) stays on the particle light picker with its meshes and geometries |
-| `rockets` | heat seeking rocket markers are never disposed |
-| `robots` | repair robots' spark effects are never disposed |
+| `ships` | dead ships kept alive by their HUD's lock listener; ship 3D views stay registered on shared animation nodes; the HUD view of an ended warning (low HP, radiation) is never taken off the HUD, keeping its effect alive |
+| `markers` | out of range markers are never disposed; an out of range effect that hit the marker limit leaves its empty marker container on the map for good; heat seeking rocket markers are never disposed |
+| `particles` | particle effect clones are never disposed: repair robots' sparks; a ship's engine and speed buff effects when its view goes (they stay on the shared particle geometry for the whole session); the lock marker clones cached per lock type, dropped on map change |
 | `cannons` | cannon shot effects stay registered on the attacking ship and the effect views |
+| `meshes` | pooled rocket meshes are never disposed when the game clears its pools (map change), and the cached laser, rocket and marker meshes are dropped on map change without being disposed |
 | `models` | disposed 3D models and textures stay referenced by their loader's use counter |
-| `pools` | pooled rocket meshes are never disposed when the game clears its pools (map change) |
+| `materials` | material managers never dispose their prototype material |
+| `lights` | disposed materials stay registered on the shared light picker (x-ray materials, outline passes), and so do the passes of shader methods removed from a material (effect outlines); a particle template the cache drops at a map reset (every revive) stays on the particle light picker with its meshes and geometries |
 | `zones` | poison/radiation zone tiles and their materials are never disposed |
 | `renders` | render list entries past the last frame keep removed 3D objects alive |
+| `tooltips` | tooltips of discarded action bar elements, help texts of discarded video windows |
 | `countdowns` | countdowns of dropped assembly recipes and boosters keep running (and alive); a countdown (server events, news) that changes its step leaves its old interval running; a removed timer icon (battle station, crate, plague) keeps counting and keeps its HUD and entity |
-| `clips` | the cached laser, rocket and marker meshes are dropped on map change without being disposed |
-| `builder` | the gate builder's log keeps a line (clip, text, tooltip) for every spin result |
 | `lists` | UI components renamed after they registered (list items) stay in the UI registry under their old name |
 | `news` | every command center news reload adds a duplicate of every news to the per-event lists |
-| `mediators` | every map change registers a new log window mediator; the ignored duplicate keeps its listeners on the log window |
-| `locks` | the lock marker clones cached per lock type are dropped on map change without being disposed |
+| `logs` | the gate builder's log keeps a line (clip, text, tooltip) for every spin result; every map change registers a new log window mediator, and the ignored duplicate keeps its listeners on the log window |
+| `tweens` | finished GreenSock tweens keep their old list links (chains of dead ships) |
 | `downloads` | not a leak: the game never resets a file's download try counter, so after a few downloads of a model (again after map changes) one failed download is final and the ship stays a 2D placeholder |
 
-`tooltips`, `ships` and `lists` run every 15 s, the others hook the game method where the leak
-starts. If a game update changes the classes a part relies on, it logs
-`[cleaner: <part>] disabled: <reason>` and stays off.
+`tooltips`, `lists` and the dead ships of `ships` run every 15 s, the others hook the game
+method where the leak starts. If a game update changes the classes a part relies on, it logs
+`[cleaner: <part>] disabled: <reason>` and stays off; a part that cleans several things logs
+`[cleaner: <part>] not cleaned: <what> (<reason>)` for the one it can't and cleans the rest.
 
 The game classes and members the cleaner uses are found by name, or on a client without the
 names (obfuscated) by structure: a fingerprint of each class that renaming doesn't change
@@ -220,7 +216,7 @@ names (obfuscated) by structure: a fingerprint of each class that renaming doesn
 table against the client:
 
 ```
-[cleaner] layout: 204 of 204 found by name, the structure table finds 204 of them (15218 classes, 30 ms)
+[cleaner] layout: 212 of 212 found by name, the structure table finds 212 of them (15218 classes, 30 ms)
 ```
 
 When a client update changes those classes, the line names them: start once with

@@ -38,9 +38,9 @@ public:
 private:
     enum Part
     {
-        TOOLTIPS, SHIPS, TWEENS, VIEWS, MATERIALS, MARKERS, LIGHTS, ROCKETS, ROBOTS, CANNONS, MODELS, POOLS, ZONES,
-        RENDERS, COUNTDOWNS, CLIPS, BUILDER, LISTS, NEWS, MEDIATORS, LOCKS,
-        DOWNLOADS, PART_COUNT
+        SHIPS, MARKERS, PARTICLES, CANNONS, MESHES, MODELS, MATERIALS, LIGHTS, ZONES, RENDERS,   // 3D
+        TOOLTIPS, COUNTDOWNS, LISTS, NEWS, LOGS,                                                // UI
+        TWEENS, DOWNLOADS, PART_COUNT
     };
 
     struct Stats
@@ -83,9 +83,10 @@ private:
     // run fn(this) right before every call of env (the original runs afterwards)
     void hook_before(avm::MethodEnv *env, HookFn fn);
     // hook_before() a method of each class (whose instances declare these fields): the classes not
-    // as expected are logged and left out, the part is disabled if none is left
+    // as expected are logged and left out, the part is disabled if none is left (optional: one
+    // half of a part, only logged; the caller sets the part ready or disabled)
     bool hook_classes(Part part, std::initializer_list<std::pair<const char *, const char *>> class_methods,
-                      std::initializer_list<const char *> fields, const HookFn &fn);
+                      std::initializer_list<const char *> fields, const HookFn &fn, bool optional = false);
 
     // Value of / write to a var or const obj's class (or a base class) declares, by name
     Atom read_slot(avm::ScriptObject *obj, const char *name);
@@ -183,20 +184,20 @@ private:
     // parseNews() give it a new empty map: the parse fills it from the new XML.
     bool resolve_news();
 
-    // mediators: every hero init (each map change) registers a new LogWindowMediator. PureMVC
+    // logs (log window mediators): every hero init (each map change) registers a new LogWindowMediator. PureMVC
     // ignores a mediator whose name is registered already, but the new one's constructor has added
     // its listeners to the game's log window, which then keeps every one of them. Before
     // View.registerMediator() of a LogWindowMediator whose name is taken by another one, call the
     // new one's own onRemove(): it takes its listeners off the window (only its own).
-    bool resolve_mediators();
+    bool hook_log_mediators(const char **why);
     void release_duplicate_mediator(avm::ScriptObject *view, avm::ScriptObject *mediator);
     avm::Multiname *m_public_mn = nullptr;   // a public QName: copied with another name for map lookups
 
-    // locks: LockDisplay3D caches a clone of the lock marker particles per lock type, and every
+    // particles (lock markers): LockDisplay3D caches a clone of the lock marker particles per lock type, and every
     // map change (set map) starts a new cache without disposing the old one. The clones share the
     // global marker's geometries and materials, which keep them registered. Before set map, hide
     // the shown marker (the setter's own first step, hideLock()) and dispose every cached clone.
-    bool resolve_locks();
+    bool hook_lock_views(const char **why);
     void dispose_lock_views(avm::ScriptObject *display);
 
     // downloads (not a leak): the file collection counts a file's download tries on the file's
@@ -225,7 +226,7 @@ private:
     void unlink_retired_tweens();
     avm::ScriptObject *m_tween_lite = nullptr;    // TweenLite$ (class object: the statics)
 
-    // views: away3d (bundled with the game) PrefabView3D.playAnimation() listens for
+    // ships (views): away3d (bundled with the game) PrefabView3D.playAnimation() listens for
     // PLAYBACK_COMPLETE on the node animator.play() returns. That node belongs to the model's
     // animation set, which every view of the model shares, and the listener only goes away when
     // the animation completes: never for the looping idle animation. Every ship view ever shown
@@ -237,7 +238,8 @@ private:
     // views (AbstractEffect2D) it doesn't remove itself. The empty Sprite stays on the HUD for
     // good, and through it its AlertEffect, one pair per warning. Before disposeView(), take the
     // view off its parent (the game's MovieClipUtils.removeDisplayObject).
-    bool resolve_views();
+    bool resolve_views();   // both hooks optional, never disables ships
+    bool hook_ship_views(const char **why);
     void release_view_listeners(avm::ScriptObject *view);
     bool hook_alert_views(const char **why);
     struct
@@ -307,19 +309,25 @@ private:
         avm::Multiname *pass_setter_mn = nullptr; // MaterialPassBase.lightPicker (setter)
     } m_lights;
 
-    // rockets: heat seeking rockets (Rocket3D, BezierRocket3D, TripleBezierRocket3D) carry a marker
+    // markers (rockets): heat seeking rockets (Rocket3D, BezierRocket3D, TripleBezierRocket3D) carry a marker
     // mesh on their class' static sphere geometry and static material. disposeThis() only takes it
     // off the rocket: every marker ever shown stays registered with the geometry and the material.
     // Dispose the marker right before disposeThis().
-    bool resolve_rockets();
     void dispose_rocket_marker(avm::ScriptObject *rocket);
 
-    // robots: RepairRobotEffect3D clones the sparks particle group of the cached particle asset
+    // particles (repair robots): RepairRobotEffect3D clones the sparks particle group of the cached particle asset
     // (one clone as a template, one per robot) and cleanup() never disposes the clones: they share
     // geometries and materials with the cached asset (kept for the whole map), so every repair
     // robot ever shown stays alive with its sparks. Dispose the clones right before cleanup().
-    bool resolve_robots();
+    // Engines3D (a ship's engine effects) clones the engine and speed buff particle groups of
+    // global particle assets (cached for the whole session) and disposeEffects() only takes the
+    // clones off the ship: their meshes stay on the shared geometries' listeners, so every speed
+    // buff (and engine aura) ever shown stays alive. Optional sub-hook: dispose the clones'
+    // animators and meshes right before disposeEffects(), which still takes them off the ship.
+    bool resolve_particles();
     void dispose_robot_sparks(avm::ScriptObject *effect);
+    bool hook_engine_effects(const char **why);
+    void dispose_engine_effects(avm::ScriptObject *engines);
 
     // cannons: CannonAttackHandler plays a CannonShotEffect for every cannon shot, typed
     // PERSISTANT but only played (never added to or removed from the EffectManager). Persistent,
@@ -341,11 +349,12 @@ private:
     bool resolve_models();
     void release_use_counter(avm::ScriptObject *loader, avm::ScriptObject *content);
 
-    // pools: ObjectsPool.clearPool() (every map reset) empties all pools but only disposes the
+    // meshes (pools): ObjectsPool.clearPool() (every map reset) empties all pools but only disposes the
     // IDisposable objects and particle groups: the pooled rocket meshes (clones on their class'
     // static plane and shared material) stay registered there forever, up to 48 per rocket type
     // and map change. Right before clearPool() dispose the meshes still in the pools.
-    bool resolve_pools();
+    bool resolve_meshes();
+    bool hook_pooled_meshes(const char **why);
     void dispose_pooled_meshes(avm::ScriptObject *pool_class);
 
     // zones: TileMapPoizone3D (the tiles of a poison/radiation zone) makes its own materials
@@ -388,22 +397,23 @@ private:
     void stop_replaced_interval(avm::ScriptObject *countdown);
     bool hook_removed_timer_icons(const char **why);
 
-    // clips: Helper.movieclip2mesh() keeps one prototype mesh per resource (lasers, rockets, the
+    // meshes (clips): Helper.movieclip2mesh() keeps one prototype mesh per resource (lasers, rockets, the
     // out of range marker: each on its class' static plane geometry, with its own material and
     // texture) and returns clones of it. Helper.clearCache() (every map change) only deletes the
     // cache entries: the prototypes stay registered on the static geometries forever, and the next
     // shot of each kind makes a new one. Right before clearCache() dispose the cached prototypes
     // (their clones keep the material until they go).
-    bool resolve_clips();
+    bool hook_cached_clips(const char **why);
     void dispose_cached_clips(avm::ScriptObject *helper_class);
 
-    // builder: the galaxy gate builder's log (LogView) adds a line for every spin result (a
+    // logs (gate builder): the galaxy gate builder's log (LogView) adds a line for every spin result (a
     // movie clip with its own clips, text field and tooltip) and never removes one: hundreds an
     // hour while the bot builds gates. Before a new line (unshiftOutput), past 50 lines keep the
     // newest 25 (as many as the game's own log window keeps): the old clips leave the list (their
     // tooltips go with the tooltips part), its labels cache starts over, both
     // line arrays keep the same newest entries, and the game lays out the rest right after.
-    bool resolve_builder();
+    bool resolve_logs();
+    bool hook_builder_log(const char **why);
     void trim_builder_log(avm::ScriptObject *log);
     bool array_atoms(avm::ScriptObject *array, std::vector<Atom> &out);
     struct

@@ -8,28 +8,25 @@
 #include "memory.h"
 #include "offsets.h"
 
+// the order of the per-minute line: 3D (ships and their effects, then models, materials and
+// render lists), then UI, then the rest
 const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
-    { "tooltips",  "removed",  "tooltips of objects off the stage" },
-    { "ships",     "released", "dead ships kept by their HUD's lock listener" },
-    { "tweens",    "unlinked", "finished tweens" },
-    { "views",     "released", "disposed ship views from shared animations, ended warning views left on the HUD" },
-    { "materials", "disposed", "prototype materials of freed managers" },
-    { "markers",   "disposed", "out of range markers and empty marker containers" },
-    { "lights",    "released", "disposed materials and dropped particle templates from the light picker" },
-    { "rockets",   "disposed", "heat seeking rocket markers" },
-    { "robots",    "disposed", "repair robot sparks" },
+    { "ships",     "released", "dead ships kept by their HUD's lock listener, ship views on shared animations, ended warning views" },
+    { "markers",   "disposed", "out of range markers, empty marker containers, heat seeking rocket markers" },
+    { "particles", "disposed", "particle clones: repair robot sparks, engine and speed buff effects, old lock markers" },
     { "cannons",   "released", "cannon shot effects (made one-shot)" },
+    { "meshes",    "disposed", "pooled meshes and cached laser, rocket and marker meshes the game dropped" },
     { "models",    "released", "disposed 3D models and textures from their use counters" },
-    { "pools",     "disposed", "pooled meshes the game dropped" },
+    { "materials", "disposed", "prototype materials of freed managers" },
+    { "lights",    "released", "disposed materials and dropped particle templates from the light picker" },
     { "zones",     "disposed", "zone tiles and their materials" },
     { "renders",   "cleared",  "stale render list entries (removed 3D objects)" },
+    { "tooltips",  "removed",  "tooltips of objects off the stage" },
     { "countdowns", "stopped", "countdowns of dropped assembly recipes and boosters, replaced countdown intervals, removed timer icons" },
-    { "clips",     "disposed", "cached laser, rocket and marker meshes the game dropped" },
-    { "builder",   "removed",  "old gate builder log lines" },
     { "lists",     "cleared",  "stale UI registry entries (renamed components of discarded windows)" },
     { "news",      "rebuilt",  "command center news lists (dropped the duplicates)" },
-    { "mediators", "released", "duplicate log window mediators (their window listeners)" },
-    { "locks",     "disposed", "lock marker clones of the previous maps" },
+    { "logs",      "released", "old gate builder log lines, duplicate log window mediators (their window listeners)" },
+    { "tweens",    "unlinked", "finished tweens" },
     { "downloads", "reset",    "download try counters after successful downloads" },
 };
 
@@ -313,6 +310,14 @@ static const GameLayout::Spec SPECS[] = {
     { "Loader3D", nullptr, GameLayout::CLASS, false, 0x5237c0fb406e6b9b, 0 },
     { "MaterialBase", "_owners", GameLayout::FIELD, false, 0xe80851e68f831e7b, 7 },
     { "SubMesh", "_parentMesh", GameLayout::FIELD, false, 0x11ee28d3a2226b56, 1 },
+    { "Engines3D", nullptr, GameLayout::CLASS, false, 0xc79892a54208f9c7, 0 },
+    { "Engines3D", "disposeEffects", GameLayout::METHOD, false, 0xc79892a54208f9c7, 8 },
+    { "Engines3D", "_engineViews", GameLayout::FIELD, false, 0xc79892a54208f9c7, 1 },
+    { "Engines3D", "_speedBuffViews", GameLayout::FIELD, false, 0xc79892a54208f9c7, 7 },
+    { "ParticleGroup", "_animator", GameLayout::FIELD, false, 0xc6d51df9fa24fd7b, 0 },
+    { "ParticleGroup", "_particleMeshes", GameLayout::FIELD, false, 0xc6d51df9fa24fd7b, 1 },
+    { "ParticleGroupAnimator", nullptr, GameLayout::CLASS, false, 0xa71062f8c685dbe6, 0 },
+    { "ParticleGroupAnimator", "dispose", GameLayout::METHOD, false, 0xa71062f8c685dbe6, 0 },
 };
 
 // ---- common ----
@@ -429,13 +434,11 @@ void LeakCleaner::tick()
         m_resolved = true;
         for (bool (LeakCleaner::*resolve)() : { &LeakCleaner::resolve_tweens, &LeakCleaner::resolve_views,
                                                 &LeakCleaner::resolve_materials, &LeakCleaner::resolve_markers,
-                                                &LeakCleaner::resolve_lights, &LeakCleaner::resolve_rockets,
-                                                &LeakCleaner::resolve_robots, &LeakCleaner::resolve_cannons,
-                                                &LeakCleaner::resolve_models, &LeakCleaner::resolve_pools,
-                                                &LeakCleaner::resolve_zones, &LeakCleaner::resolve_renders,
-                                                &LeakCleaner::resolve_countdowns, &LeakCleaner::resolve_clips,
-                                                &LeakCleaner::resolve_builder, &LeakCleaner::resolve_news,
-                                                &LeakCleaner::resolve_mediators, &LeakCleaner::resolve_locks,
+                                                &LeakCleaner::resolve_lights, &LeakCleaner::resolve_particles,
+                                                &LeakCleaner::resolve_cannons, &LeakCleaner::resolve_models,
+                                                &LeakCleaner::resolve_meshes, &LeakCleaner::resolve_zones,
+                                                &LeakCleaner::resolve_renders, &LeakCleaner::resolve_countdowns,
+                                                &LeakCleaner::resolve_logs, &LeakCleaner::resolve_news,
                                                 &LeakCleaner::resolve_downloads })
         {
             (this->*resolve)();
@@ -504,7 +507,7 @@ void LeakCleaner::hook_before(avm::MethodEnv *env, HookFn fn)
 }
 
 bool LeakCleaner::hook_classes(Part part, std::initializer_list<std::pair<const char *, const char *>> class_methods,
-                               std::initializer_list<const char *> fields, const HookFn &fn)
+                               std::initializer_list<const char *> fields, const HookFn &fn, bool optional)
 {
     std::string skipped;
     bool any = false;
@@ -543,11 +546,11 @@ bool LeakCleaner::hook_classes(Part part, std::initializer_list<std::pair<const 
             any = true;
         }
     }
-    if (!any)
+    if (!any && !optional)
         return disable(part, skipped.c_str());
     if (!skipped.empty())
         utils::log("[cleaner: {}] not cleaned: {}\n", m_stats[part].name, skipped);
-    return ready(part);
+    return optional ? any : ready(part);
 }
 
 void LeakCleaner::check_caches()
@@ -1038,40 +1041,54 @@ void LeakCleaner::unlink_retired_tweens()
     count(TWEENS, found.size());
 }
 
-// ---- views ----
+// ---- ships: views ----
 
+// The views of ships (the dead ships resolve on their first prune): ship views and warning
+// views, each optional. Never disables the part.
 bool LeakCleaner::resolve_views()
 {
     const char *why = nullptr;
-    avm::VTable *ivtable = instance_vtable("PrefabView3D", &why);   // PrefabView3D and ShipView3D use it
+    if (!hook_ship_views(&why))
+        utils::log("[cleaner: ships] not cleaned: ship views ({})\n", why);
+    if (!hook_alert_views(&why))
+        utils::log("[cleaner: ships] not cleaned: warning views ({})\n", why);
+    return true;
+}
+
+bool LeakCleaner::hook_ship_views(const char **why)
+{
+    avm::VTable *ivtable = instance_vtable("PrefabView3D", why);   // PrefabView3D and ShipView3D use it
     if (!ivtable)
-        return disable(VIEWS, why);
+        return false;
     const GameLayout::Binding *handler = m_layout.member(ivtable->traits, "handleAnimPlaybackComplete", GameLayout::METHOD);
     if (!handler)
-        return disable(VIEWS, "PrefabView3D.handleAnimPlaybackComplete not found");
-    avm::ScriptObject *events = class_object("AnimationStateEvent", &why);
+    {
+        *why = "PrefabView3D.handleAnimPlaybackComplete not found";
+        return false;
+    }
+    avm::ScriptObject *events = class_object("AnimationStateEvent", why);
     if (!events)
-        return disable(VIEWS, why);
+        return false;
     if ((read_slot(events, "PLAYBACK_COMPLETE") & 7) != 2)   // kStringType
-        return disable(VIEWS, "AnimationStateEvent.PLAYBACK_COMPLETE isn't a String");
-    avm::MethodEnv *env = hookable(ivtable, "dispose", &why);
+    {
+        *why = "AnimationStateEvent.PLAYBACK_COMPLETE isn't a String";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(ivtable, "dispose", why);
     if (!env)
-        return disable(VIEWS, why);
+        return false;
 
     m_views.handler_mn = handler->name;
     m_views.event_class = events;
     hook_before(env, [this](avm::ScriptObject *view, uint32_t, uintptr_t *) { release_view_listeners(view); });
-    // warning views: optional, the ship views are cleaned without them
-    if (!hook_alert_views(&why))
-        utils::log("[cleaner: views] not cleaned: warning views ({})\n", why);
-    return ready(VIEWS);
+    return true;
 }
 
 // Runs before PrefabView3D.dispose() (which drops the view's animators)
 void LeakCleaner::release_view_listeners(avm::ScriptObject *view)
 {
     auto &f = m_views;
-    if (!active(VIEWS) || !f.handler_mn || !ours(view))
+    if (!active(SHIPS) || !f.handler_mn || !ours(view))
         return;
 
     Atom type = read_slot(f.event_class, "PLAYBACK_COMPLETE");
@@ -1101,7 +1118,7 @@ void LeakCleaner::release_view_listeners(avm::ScriptObject *view)
         if (remove)   // EventDispatcher.removeEventListener(type, listener); absent: nothing happens
             node->call(remove, type & ~Atom(7), handler & ~Atom(7));
     }
-    count(VIEWS, 1);
+    count(SHIPS, 1);
 }
 
 bool LeakCleaner::hook_alert_views(const char **why)
@@ -1126,10 +1143,10 @@ bool LeakCleaner::hook_alert_views(const char **why)
     // the warning loop killed) works the same on the view off the HUD; the text goes at once.
     hook_before(env, [this](avm::ScriptObject *view, uint32_t, uintptr_t *)
     {
-        if (!active(VIEWS) || !ours(view) || !is_class(view, "AlertEffect2D") || !ours(m_views.clip_utils))
+        if (!active(SHIPS) || !ours(view) || !is_class(view, "AlertEffect2D") || !ours(m_views.clip_utils))
             return;
         m_views.clip_utils->call(m_views.remove_index, view);
-        count(VIEWS, 1);
+        count(SHIPS, 1);
     });
     return true;
 }
@@ -1164,21 +1181,29 @@ void LeakCleaner::dispose_material_prototype(avm::ScriptObject *manager)
 
 // ---- markers ----
 
+// Out of range markers (and their empty containers) and heat seeking rocket markers: either one
+// is cleaned without the other
 bool LeakCleaner::resolve_markers()
 {
     // private
-    if (!hook_classes(MARKERS, { { "OutOfRangeEffect3D", "removeAndCount" } }, {},
-                      [this](avm::ScriptObject *, uint32_t argc, uintptr_t *argv)
+    const bool out_of_range = hook_classes(MARKERS, { { "OutOfRangeEffect3D", "removeAndCount" } }, {},
+                                           [this](avm::ScriptObject *, uint32_t argc, uintptr_t *argv)
     {
         if (argc >= 1)   // removeAndCount(mesh, type)
             dispose_marker(avm::remove_kind(reinterpret_cast<avm::ScriptObject *>(argv[1])));
-    }))
-        return false;
+    }, true);
     // empty containers: optional, the markers are cleaned without it
     const char *why = nullptr;
-    if (!hook_empty_limiters(&why))
+    if (out_of_range && !hook_empty_limiters(&why))
         utils::log("[cleaner: markers] not cleaned: empty containers ({})\n", why);
-    return true;
+    // three unrelated classes with the same code
+    const bool rockets = hook_classes(MARKERS, { { "Rocket3D", "disposeThis" }, { "BezierRocket3D", "disposeThis" },
+                                                 { "TripleBezierRocket3D", "disposeThis" } },
+                                      { "_heatSeekingMesh" }, [this](avm::ScriptObject *rocket, uint32_t, uintptr_t *)
+    {
+        dispose_rocket_marker(rocket);
+    }, true);
+    return out_of_range || rockets ? ready(MARKERS) : disable(MARKERS, "no marker class found");
 }
 
 // Runs before OutOfRangeEffect3D.removeAndCount(mesh): Mesh.dispose() takes it off its parent (what
@@ -1530,24 +1555,13 @@ void LeakCleaner::template_materials(avm::ScriptObject *loader3d, std::vector<av
     }
 }
 
-// ---- rockets ----
-
-bool LeakCleaner::resolve_rockets()
-{
-    // three unrelated classes with the same code
-    return hook_classes(ROCKETS, { { "Rocket3D", "disposeThis" }, { "BezierRocket3D", "disposeThis" },
-                                   { "TripleBezierRocket3D", "disposeThis" } },
-                        { "_heatSeekingMesh" }, [this](avm::ScriptObject *rocket, uint32_t, uintptr_t *)
-    {
-        dispose_rocket_marker(rocket);
-    });
-}
+// ---- markers: heat seeking rockets ----
 
 // Runs before disposeThis() of a rocket: Mesh.dispose() takes the heat seeking marker off the
 // rocket (what disposeThis would do) and unregisters it from the shared geometry and material
 void LeakCleaner::dispose_rocket_marker(avm::ScriptObject *rocket)
 {
-    if (!active(ROCKETS) || !ours(rocket))
+    if (!active(MARKERS) || !ours(rocket))
         return;
     avm::ScriptObject *mesh = as_object(read_slot(rocket, "_heatSeekingMesh"));
     if (!ours(mesh) || !is_class(mesh, "Mesh"))
@@ -1556,19 +1570,93 @@ void LeakCleaner::dispose_rocket_marker(avm::ScriptObject *rocket)
     if (!dispose)
         return;
     mesh->call(dispose);
-    count(ROCKETS, 1);
+    count(MARKERS, 1);
 }
 
-// ---- robots ----
+// ---- particles ----
 
-bool LeakCleaner::resolve_robots()
+// Repair robot sparks, engine effects and lock markers: each one is cleaned without the others
+bool LeakCleaner::resolve_particles()
 {
     // private
-    return hook_classes(ROBOTS, { { "RepairRobotEffect3D", "cleanup" } }, { "_robots", "_sparks" },
-                        [this](avm::ScriptObject *effect, uint32_t, uintptr_t *)
+    const bool robots = hook_classes(PARTICLES, { { "RepairRobotEffect3D", "cleanup" } }, { "_robots", "_sparks" },
+                                     [this](avm::ScriptObject *effect, uint32_t, uintptr_t *)
     {
         dispose_robot_sparks(effect);
+    }, true);
+    const char *why = nullptr;
+    const bool engines = hook_engine_effects(&why);
+    if (!engines)
+        utils::log("[cleaner: particles] not cleaned: engine effects ({})\n", why);
+    const bool locks = hook_lock_views(&why);
+    if (!locks)
+        utils::log("[cleaner: particles] not cleaned: lock markers ({})\n", why);
+    return robots || engines || locks ? ready(PARTICLES) : disable(PARTICLES, "no particle effect class found");
+}
+
+bool LeakCleaner::hook_engine_effects(const char **why)
+{
+    avm::VTable *engines = instance_vtable("Engines3D", why);
+    if (!engines)
+        return false;
+    if (!m_layout.member(engines->traits, "_engineViews", GameLayout::FIELD)
+        || !m_layout.member(engines->traits, "_speedBuffViews", GameLayout::FIELD))
+    {
+        *why = "Engines3D fields not found";
+        return false;
+    }
+    const auto &group = m_layout.classes("ParticleGroup");
+    const auto &animator = m_layout.classes("ParticleGroupAnimator");
+    if (group.size() != 1 || animator.size() != 1
+        || !m_layout.member(group[0], "_animator", GameLayout::FIELD)
+        || !m_layout.member(group[0], "_particleMeshes", GameLayout::FIELD)
+        || !m_layout.member(animator[0], "dispose", GameLayout::METHOD))
+    {
+        *why = "ParticleGroup members not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(engines, "disposeEffects", why);   // private
+    if (!env)
+        return false;
+    hook_before(env, [this](avm::ScriptObject *engines, uint32_t, uintptr_t *)
+    {
+        dispose_engine_effects(engines);
     });
+    return true;
+}
+
+// Runs before Engines3D.disposeEffects(fade) (ship view disposed, quality or engine slots
+// changed), which pops the engine and speed buff clones and only takes them off the ship (the
+// engine ones after a fade-out tween that needs their parent). What ParticleGroup.dispose() does
+// but taking the group off its parent: its animator, then its meshes (off the shared geometry's
+// listeners and the shared materials' owners). Disposing them twice does nothing.
+void LeakCleaner::dispose_engine_effects(avm::ScriptObject *engines)
+{
+    if (!active(PARTICLES) || !ours(engines) || !is_class(engines, "Engines3D"))
+        return;
+    for (const char *field : { "_engineViews", "_speedBuffViews" })
+    {
+        for (avm::ScriptObject *group : vector_objects(as_object(read_slot(engines, field))))
+        {
+            if (!installed())
+                return;
+            if (!ours(group) || !is_class(group, "ParticleGroup"))
+                continue;
+            if (avm::ScriptObject *animator = as_object(read_slot(group, "_animator")))
+            {
+                if (uint32_t dispose = ours(animator) ? method_of(animator, "dispose") : 0)
+                    animator->call(dispose);
+            }
+            for (avm::ScriptObject *mesh : vector_objects(as_object(read_slot(group, "_particleMeshes"))))
+            {
+                if (!installed())
+                    return;
+                if (uint32_t dispose = ours(mesh) && is_class(mesh, "Mesh") ? method_of(mesh, "dispose") : 0)
+                    mesh->call(dispose);
+            }
+            count(PARTICLES, 1);
+        }
+    }
 }
 
 // Runs before RepairRobotEffect3D.cleanup() (on reload and disposeView): ParticleGroup.dispose(),
@@ -1577,7 +1665,7 @@ bool LeakCleaner::resolve_robots()
 // pending sparksOff() still sets its visibility. Disposing a group twice does nothing.
 void LeakCleaner::dispose_robot_sparks(avm::ScriptObject *effect)
 {
-    if (!active(ROBOTS) || !ours(effect))
+    if (!active(PARTICLES) || !ours(effect))
         return;
 
     std::vector<avm::ScriptObject *> groups;
@@ -1599,7 +1687,7 @@ void LeakCleaner::dispose_robot_sparks(avm::ScriptObject *effect)
         if (!dispose)
             continue;
         group->call(dispose);
-        count(ROBOTS, 1);
+        count(PARTICLES, 1);
     }
 }
 
@@ -1698,28 +1786,43 @@ void LeakCleaner::release_use_counter(avm::ScriptObject *loader, avm::ScriptObje
     }
 }
 
-// ---- pools ----
+// ---- meshes ----
 
-bool LeakCleaner::resolve_pools()
+// Pooled meshes (ObjectsPool) and cached clips (Helper): either one is cleaned without the other
+bool LeakCleaner::resolve_meshes()
 {
     const char *why = nullptr;
-    avm::ScriptObject *cls = class_object("ObjectsPool", &why);
+    const bool pools = hook_pooled_meshes(&why);
+    if (!pools)
+        utils::log("[cleaner: meshes] not cleaned: pooled meshes ({})\n", why);
+    const bool clips = hook_cached_clips(&why);
+    if (!clips)
+        utils::log("[cleaner: meshes] not cleaned: cached clips ({})\n", why);
+    return pools || clips ? ready(MESHES) : disable(MESHES, "neither ObjectsPool nor Helper found");
+}
+
+bool LeakCleaner::hook_pooled_meshes(const char **why)
+{
+    avm::ScriptObject *cls = class_object("ObjectsPool", why);
     if (!cls)
-        return disable(POOLS, why);
+        return false;
     if (!slot_name(cls, "_pools"))
-        return disable(POOLS, "ObjectsPool._pools not found");
-    avm::MethodEnv *env = hookable(cls->vtable, "clearPool", &why);   // static
+    {
+        *why = "ObjectsPool._pools not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(cls->vtable, "clearPool", why);   // static
     if (!env)
-        return disable(POOLS, why);
+        return false;
     hook_before(env, [this](avm::ScriptObject *pool_class, uint32_t, uintptr_t *) { dispose_pooled_meshes(pool_class); });
-    return ready(POOLS);
+    return true;
 }
 
 // Runs before ObjectsPool.clearPool(): what its disposeObject() does for a mesh (unregister it
 // from its geometry and material), for the meshes clearPool() would only drop
 void LeakCleaner::dispose_pooled_meshes(avm::ScriptObject *pool_class)
 {
-    if (!active(POOLS) || !ours(pool_class))
+    if (!active(MESHES) || !ours(pool_class))
         return;
     std::vector<avm::ScriptObject *> pools;
     if (!dictionary_values(as_object(read_slot(pool_class, "_pools")), pools))
@@ -1741,7 +1844,7 @@ void LeakCleaner::dispose_pooled_meshes(avm::ScriptObject *pool_class)
         if (uint32_t dispose = method_of(mesh, "dispose"))
         {
             mesh->call(dispose);
-            count(POOLS, 1);
+            count(MESHES, 1);
         }
     }
 }
@@ -2059,28 +2162,30 @@ bool LeakCleaner::hook_removed_timer_icons(const char **why)
     return true;
 }
 
-// ---- clips ----
+// ---- meshes: cached clips ----
 
-bool LeakCleaner::resolve_clips()
+bool LeakCleaner::hook_cached_clips(const char **why)
 {
-    const char *why = nullptr;
-    avm::ScriptObject *cls = class_object("Helper", &why);
+    avm::ScriptObject *cls = class_object("Helper", why);
     if (!cls)
-        return disable(CLIPS, why);
+        return false;
     if (!slot_name(cls, "_cache"))
-        return disable(CLIPS, "Helper._cache not found");
-    avm::MethodEnv *env = hookable(cls->vtable, "clearCache", &why);   // static
+    {
+        *why = "Helper._cache not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(cls->vtable, "clearCache", why);   // static
     if (!env)
-        return disable(CLIPS, why);
+        return false;
     hook_before(env, [this](avm::ScriptObject *helper_class, uint32_t, uintptr_t *) { dispose_cached_clips(helper_class); });
-    return ready(CLIPS);
+    return true;
 }
 
 // Runs before Helper.clearCache(): Mesh.dispose() takes each cached prototype off its static
 // geometry and material (what nothing in the game does for them)
 void LeakCleaner::dispose_cached_clips(avm::ScriptObject *helper_class)
 {
-    if (!active(CLIPS) || !ours(helper_class))
+    if (!active(MESHES) || !ours(helper_class))
         return;
     std::vector<avm::ScriptObject *> cached;
     if (!dictionary_values(as_object(read_slot(helper_class, "_cache")), cached))
@@ -2095,37 +2200,55 @@ void LeakCleaner::dispose_cached_clips(avm::ScriptObject *helper_class)
         if (uint32_t dispose = method_of(mesh, "dispose"))
         {
             mesh->call(dispose);
-            count(CLIPS, 1);
+            count(MESHES, 1);
         }
     }
 }
 
-// ---- builder ----
+// ---- logs ----
 
-bool LeakCleaner::resolve_builder()
+// The gate builder's log and the log window's mediators: either one is cleaned without the other
+bool LeakCleaner::resolve_logs()
 {
     const char *why = nullptr;
-    avm::VTable *ivtable = instance_vtable("LogView", &why);
+    const bool builder = hook_builder_log(&why);
+    if (!builder)
+        utils::log("[cleaner: logs] not cleaned: gate builder log ({})\n", why);
+    const bool mediators = hook_log_mediators(&why);
+    if (!mediators)
+        utils::log("[cleaner: logs] not cleaned: log window mediators ({})\n", why);
+    return builder || mediators ? ready(LOGS) : disable(LOGS, "neither LogView nor LogWindowMediator found");
+}
+
+bool LeakCleaner::hook_builder_log(const char **why)
+{
+    avm::VTable *ivtable = instance_vtable("LogView", why);
     if (!ivtable)
-        return disable(BUILDER, why);
+        return false;
     for (const char *field : { "historyList", "historyBars", "historyInfos" })
     {
         if (!m_layout.member(ivtable->traits, field, GameLayout::FIELD))
-            return disable(BUILDER, "LogView fields not found");
+        {
+            *why = "LogView fields not found";
+            return false;
+        }
     }
     // the game's MovieClipUtils.removeDisplayObject(clip): removeChild from its parent, if any
-    avm::ScriptObject *utils_class = class_object("MovieClipUtils", &why);
+    avm::ScriptObject *utils_class = class_object("MovieClipUtils", why);
     if (!utils_class)
-        return disable(BUILDER, why);
+        return false;
     m_builder.remove_index = method_of(utils_class, "removeDisplayObject");   // static
     if (!m_builder.remove_index)
-        return disable(BUILDER, "MovieClipUtils.removeDisplayObject not found");
+    {
+        *why = "MovieClipUtils.removeDisplayObject not found";
+        return false;
+    }
     m_builder.clip_utils = utils_class;
-    avm::MethodEnv *env = hookable(ivtable, "unshiftOutput", &why);   // private
+    avm::MethodEnv *env = hookable(ivtable, "unshiftOutput", why);   // private
     if (!env)
-        return disable(BUILDER, why);
+        return false;
     hook_before(env, [this](avm::ScriptObject *log, uint32_t, uintptr_t *) { trim_builder_log(log); });
-    return ready(BUILDER);
+    return true;
 }
 
 // The dense atoms of an Array (its storage a block of our GC), false if it isn't one
@@ -2150,7 +2273,7 @@ void LeakCleaner::trim_builder_log(avm::ScriptObject *log)
     // in batches
     static constexpr size_t KEEP = 25, TRIM_AT = 50;
     auto &f = m_builder;
-    if (!active(BUILDER) || !ours(log))
+    if (!active(LOGS) || !ours(log))
         return;
     avm::ScriptObject *list = as_object(read_slot(log, "historyList"));
     avm::ScriptObject *bars_array = as_object(read_slot(log, "historyBars"));
@@ -2186,7 +2309,7 @@ void LeakCleaner::trim_builder_log(avm::ScriptObject *log)
     auto *new_cache = reinterpret_cast<avm::ScriptObject *>(flash_stuff::newarray(env, 0, nullptr));
     if (ours(new_cache))
         write_slot(log, "_cleanedOutput", reinterpret_cast<Atom>(new_cache) | 1);
-    count(BUILDER, drop);
+    count(LOGS, drop);
 }
 
 // ---- lists ----
@@ -2309,40 +2432,45 @@ bool LeakCleaner::resolve_news()
     return ready(NEWS);
 }
 
-// ---- mediators ----
+// ---- logs: log window mediators ----
 
-bool LeakCleaner::resolve_mediators()
+bool LeakCleaner::hook_log_mediators(const char **why)
 {
-    const char *why = nullptr;
-    avm::VTable *view = instance_vtable("View", &why);
+    avm::VTable *view = instance_vtable("View", why);
     if (!view)
-        return disable(MEDIATORS, why);
-    avm::VTable *log = instance_vtable("LogWindowMediator", &why);
+        return false;
+    avm::VTable *log = instance_vtable("LogWindowMediator", why);
     if (!log)
-        return disable(MEDIATORS, why);
+        return false;
     if (!m_layout.member(view->traits, "mediatorMap", GameLayout::FIELD)
         || !m_layout.member(log->traits, "mediatorName", GameLayout::FIELD)
         || !m_layout.member(log->traits, "onRemove", GameLayout::METHOD))
-        return disable(MEDIATORS, "View or LogWindowMediator members not found");
+    {
+        *why = "View or LogWindowMediator members not found";
+        return false;
+    }
     // the map's keys are public names: any public QName, given the mediator's name
     m_public_mn = public_qname(m_game.m_const_pool, "", "name");
     if (!m_public_mn)
-        return disable(MEDIATORS, "public 'name' not found");
-    avm::MethodEnv *env = hookable(view, "registerMediator", &why);
+    {
+        *why = "public 'name' not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(view, "registerMediator", why);
     if (!env)
-        return disable(MEDIATORS, why);
+        return false;
     hook_before(env, [this](avm::ScriptObject *view, uint32_t argc, uintptr_t *argv)
     {
         if (argc >= 1)   // registerMediator(mediator): every mediator, a class check first
             release_duplicate_mediator(view, avm::remove_kind(reinterpret_cast<avm::ScriptObject *>(argv[1])));
     });
-    return ready(MEDIATORS);
+    return true;
 }
 
 // Runs before View.registerMediator(mediator)
 void LeakCleaner::release_duplicate_mediator(avm::ScriptObject *view, avm::ScriptObject *mediator)
 {
-    if (!active(MEDIATORS) || !ours(view) || !ours(mediator) || !is_class(mediator, "LogWindowMediator"))
+    if (!active(LOGS) || !ours(view) || !ours(mediator) || !is_class(mediator, "LogWindowMediator"))
         return;
     // registerMediator returns without a word when mediatorMap[name] is set: only then
     avm::ScriptObject *map = as_object(read_slot(view, "mediatorMap"));
@@ -2357,36 +2485,38 @@ void LeakCleaner::release_duplicate_mediator(avm::ScriptObject *view, avm::Scrip
     if (uint32_t on_remove = method_of(mediator, "onRemove"))
     {
         mediator->call(on_remove);
-        count(MEDIATORS, 1);
+        count(LOGS, 1);
     }
 }
 
-// ---- locks ----
+// ---- particles: lock markers ----
 
-bool LeakCleaner::resolve_locks()
+bool LeakCleaner::hook_lock_views(const char **why)
 {
-    const char *why = nullptr;
-    avm::VTable *ivtable = instance_vtable("LockDisplay3D", &why);
+    avm::VTable *ivtable = instance_vtable("LockDisplay3D", why);
     if (!ivtable)
-        return disable(LOCKS, why);
+        return false;
     if (!m_layout.member(ivtable->traits, "_views", GameLayout::FIELD)
         || !m_layout.member(ivtable->traits, "hideLock", GameLayout::METHOD))
-        return disable(LOCKS, "LockDisplay3D members not found");
-    avm::MethodEnv *env = hookable(ivtable, "map", &why, GameLayout::SETTER);
+    {
+        *why = "LockDisplay3D members not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(ivtable, "map", why, GameLayout::SETTER);
     if (!env)
-        return disable(LOCKS, why);
+        return false;
     hook_before(env, [this](avm::ScriptObject *display, uint32_t, uintptr_t *)
     {
         dispose_lock_views(display);
     });
-    return ready(LOCKS);
+    return true;
 }
 
 // Runs before LockDisplay3D.set map(map) (each map change), which drops the cache (_views:
 // lock type -> ParticleGroup clone)
 void LeakCleaner::dispose_lock_views(avm::ScriptObject *display)
 {
-    if (!active(LOCKS) || !ours(display) || !is_class(display, "LockDisplay3D"))
+    if (!active(PARTICLES) || !ours(display) || !is_class(display, "LockDisplay3D"))
         return;
     std::vector<avm::ScriptObject *> views;
     if (!dictionary_values(as_object(read_slot(display, "_views")), views) || views.empty())
@@ -2406,7 +2536,7 @@ void LeakCleaner::dispose_lock_views(avm::ScriptObject *display)
         if (uint32_t dispose = method_of(group, "dispose"))
         {
             group->call(dispose);   // its own animator and meshes; the shared geometry stays
-            count(LOCKS, 1);
+            count(PARTICLES, 1);
         }
     }
 }
