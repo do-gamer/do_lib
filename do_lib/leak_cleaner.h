@@ -5,6 +5,7 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -235,6 +236,29 @@ private:
         uint32_t remove_index = 0;                // vtable index of Slot.remove
     } m_ships;
 
+    // ships (2D): the 2D client keeps dead ships in two more places. Each one is optional, cleaned
+    // every 15 s after the HUD listeners:
+    // - DamageEffect2D counts the damage clips shown on each entity in a static Dictionary with
+    //   strong keys (shipDamageLookUp): +1 per clip, -1 when it ends, and the key is never deleted.
+    //   Every entity ever hit near the hero stays alive with everything it owns. Remove the keys of
+    //   entities that left the map with the game's own DictionaryExtensions.remove(): the game
+    //   reads a missing key as 0, and checks it for null before counting down.
+    // - Ship2D (a ship's 2D view) adds its updateFloating to the static Settings.hoverShips.changed
+    //   and its disposeView() never removes it (Ship3D's does): every 2D ship view ever made keeps
+    //   its ship. Remove the listeners of views whose ship left the map with Slot.remove().
+    void resolve_2d_ships();
+    void prune_damage_counts();
+    void prune_hover_listeners();
+    struct
+    {
+        bool resolved = false;
+        avm::ScriptObject *damage_class = nullptr;   // DamageEffect2D$ (statics); nullptr: not cleaned
+        avm::ScriptObject *dictionaries = nullptr;   // DictionaryExtensions$ (statics)
+        uint32_t remove_key_index = 0;               // vtable index of DictionaryExtensions.remove (static)
+        avm::ScriptObject *settings = nullptr;       // Settings$ (statics); nullptr: not cleaned
+        uint32_t floating_index = 0;                 // vtable index of Ship2D.updateFloating
+    } m_ships2d;
+
     // tweens: GreenSock 11 (bundled with the game) takes a finished tween out of its timeline's
     // list but leaves the tween's own nextNode/prevNode pointing at its old neighbours. Whatever
     // keeps one finished tween keeps those alive, they keep theirs, ... and each tween its
@@ -292,6 +316,24 @@ private:
     void dispose_marker(avm::ScriptObject *mesh);
     bool hook_empty_limiters(const char **why);
     void drop_empty_limiters(avm::ScriptObject *view);
+
+    // markers (2D): OutOfRangeEffect2D shows its markers on the hero's view, but puts its own view
+    // on the effects layer and its position handler on the hero's position.changed, and only its
+    // disposeView() takes them off. The effect is one-shot, so the effects manager doesn't keep the
+    // view, and nothing ever calls it: every out of range event leaves a view on the hero's signal
+    // and on the layer, with its target ship. Optional: every 15 s, disposeView() the views that
+    // were on the hero's signal at the last pass too (their markers are gone after 2.7 s).
+    void prune_range_views();
+    struct
+    {
+        bool resolved = false;
+        bool off = false;                            // not cleaned (logged)
+        avm::Multiname *hero_mn = nullptr;           // Map.hero (getter)
+        avm::ScriptObject *hero = nullptr;           // the hero at the last pass (compared, never read)
+        uint32_t handler_index = 0;                  // vtable index of handlePositionChanged
+        uint32_t dispose_index = 0;                  // vtable index of disposeView
+        std::unordered_set<avm::ScriptObject *> seen;   // views on the signal at the last pass (compared, never read)
+    } m_range_views;
 
     // lights: away3d's materials listen to the shared light picker for light changes through their
     // passes, and dispose() misses some of these listeners: the disposed material stays alive with

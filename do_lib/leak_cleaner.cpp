@@ -11,8 +11,8 @@
 // the order of the per-minute line: 3D (ships and their effects, then models, materials and
 // render lists), then UI, then the rest
 const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
-    { "ships",     "released", "dead ships kept by their HUD's lock listener, ship views on shared animations, ended warning views" },
-    { "markers",   "disposed", "out of range markers, empty marker containers, heat seeking rocket markers" },
+    { "ships",     "released", "dead ships kept by their HUD's lock listener, 2D damage counts and hover listeners, ship views on shared animations, ended warning views" },
+    { "markers",   "disposed", "out of range markers (2D: their views), empty marker containers, heat seeking rocket markers" },
     { "particles", "disposed", "particle clones: repair robot sparks, engine and speed buff effects, old lock markers" },
     { "cannons",   "released", "cannon shot effects (made one-shot)" },
     { "meshes",    "disposed", "pooled meshes and cached laser, rocket and marker meshes the game dropped" },
@@ -330,6 +330,24 @@ static const GameLayout::Spec SPECS[] = {
     { "TabSpaceSearchRewardsData", "changed", GameLayout::FIELD, false, 0x341b949384938a74, 0 },
     { "SpaceSearchUIData", nullptr, GameLayout::CLASS, false, 0xa7101321443970a7, 0 },
     { "SpaceSearchUIData", "changed", GameLayout::FIELD, false, 0xa7101321443970a7, 6 },
+    { "DamageEffect2D", nullptr, GameLayout::CLASS, false, 0x555c57d07540a689, 0 },
+    { "DamageEffect2D", "shipDamageLookUp", GameLayout::FIELD, true, 0x798d5156f4cdd91c, 0 },
+    { "DictionaryExtensions", nullptr, GameLayout::CLASS, true, 0x0bb1524f69c619a4, 0 },
+    { "DictionaryExtensions", "remove", GameLayout::METHOD, true, 0x0bb1524f69c619a4, 3 },
+    { "Settings", nullptr, GameLayout::CLASS, true, 0x29bc16b66b43a884, 0 },
+    { "Settings", "hoverShips", GameLayout::FIELD, true, 0x29bc16b66b43a884, 54 },
+    { "BindableBoolean", nullptr, GameLayout::CLASS, false, 0xf77d75bd060e4d52, 0 },
+    { "BindableBoolean", "changed", GameLayout::FIELD, false, 0xf77d75bd060e4d52, 0 },
+    { "Ship2D", nullptr, GameLayout::CLASS, false, 0x5629d6e1d6381193, 0 },
+    { "Ship2D", "_trait", GameLayout::FIELD, false, 0x5629d6e1d6381193, 3 },
+    { "Ship2D", "updateFloating", GameLayout::METHOD, false, 0x5629d6e1d6381193, 6 },
+    { "OutOfRangeEffect2D", nullptr, GameLayout::CLASS, false, 0xd14ee48558dce97d, 0 },
+    { "OutOfRangeEffect2D", "handlePositionChanged", GameLayout::METHOD, false, 0x058f53c2cebcaca1, 1 },
+    { "OutOfRangeEffect2D", "disposeView", GameLayout::METHOD, false, 0x058f53c2cebcaca1, 0 },
+    { "Map", "hero", GameLayout::GETTER, false, 0xd2d589e467c41eb6, 5 },
+    { "MapEntity", "_position", GameLayout::FIELD, false, 0x6afc1cfa32c3a2b8, 1 },
+    { "BindablePointLite", nullptr, GameLayout::CLASS, false, 0x715d285639ec1a93, 0 },
+    { "BindablePointLite", "changed", GameLayout::FIELD, false, 0x715d285639ec1a93, 0 },
 };
 
 // ---- common ----
@@ -349,6 +367,8 @@ void LeakCleaner::reset()
     m_cache_generation = avm::cache_generation();
     m_tooltips = {};
     m_ships = {};
+    m_ships2d = {};
+    m_range_views = {};
     m_features = {};
     m_tween_lite = nullptr;
     m_views = {};
@@ -434,6 +454,15 @@ void LeakCleaner::tick()
         if (!installed())
             return;
         prune_ship_listeners();
+        if (!installed())
+            return;
+        prune_damage_counts();
+        if (!installed())
+            return;
+        prune_hover_listeners();
+        if (!installed())
+            return;
+        prune_range_views();
         if (!installed())
             return;
         prune_list_items();
@@ -985,6 +1014,151 @@ avm::ScriptObject *LeakCleaner::slot_receiver(avm::ScriptObject *slot, avm::Meth
     return as_object(*reinterpret_cast<Atom *>(c + offsets::closure_saved_this));
 }
 
+// ---- ships: 2D ----
+
+// Once, on the first pass. Each half is optional: logged when not found, never disables ships.
+void LeakCleaner::resolve_2d_ships()
+{
+    auto &f = m_ships2d;
+    f.resolved = true;
+    auto damage_counts = [this, &f]() -> const char *
+    {
+        const char *why = nullptr;
+        avm::ScriptObject *damage = class_object("DamageEffect2D", &why);
+        if (!damage)
+            return why;
+        if (!slot_name(damage, "shipDamageLookUp"))
+            return "DamageEffect2D.shipDamageLookUp not found";
+        avm::ScriptObject *dictionaries = class_object("DictionaryExtensions", &why);
+        if (!dictionaries)
+            return why;
+        if (!(f.remove_key_index = method_of(dictionaries, "remove")))   // static
+            return "DictionaryExtensions.remove not found";
+        f.damage_class = damage;
+        f.dictionaries = dictionaries;
+        return nullptr;
+    };
+    if (const char *why = damage_counts())
+        utils::log("[cleaner: ships] not cleaned: 2D damage counts ({})\n", why);
+
+    auto hover_listeners = [this, &f]() -> const char *
+    {
+        const char *why = nullptr;
+        avm::ScriptObject *settings = class_object("Settings", &why);
+        if (!settings)
+            return why;
+        if (!slot_name(settings, "hoverShips"))
+            return "Settings.hoverShips not found";
+        if (m_layout.classes("Ship2D").size() != 1)
+            return "Ship2D not found";
+        f.settings = settings;
+        return nullptr;
+    };
+    if (const char *why = hover_listeners())
+        utils::log("[cleaner: ships] not cleaned: 2D hover listeners ({})\n", why);
+}
+
+// The keys of entities that left the map, out of DamageEffect2D.shipDamageLookUp (in the 3D
+// client it stays empty)
+void LeakCleaner::prune_damage_counts()
+{
+    auto &f = m_ships2d;
+    if (!active(SHIPS) || !m_game.m_main)
+        return;
+    if (!f.resolved)
+        resolve_2d_ships();
+    if (!f.damage_class || !ours(f.damage_class) || !ours(f.dictionaries))
+        return;
+
+    avm::ScriptObject *lookup = as_object(read_slot(f.damage_class, "shipDamageLookUp"));
+    std::vector<std::pair<Atom, Atom>> entries;
+    if (!dictionary_entries(lookup, entries))
+    {
+        utils::log("[cleaner: ships] not cleaned: 2D damage counts (shipDamageLookUp isn't a Dictionary as expected)\n");
+        f.damage_class = nullptr;
+        return;
+    }
+    // collect first, remove after: until its removal each key stays in the Dictionary
+    std::vector<Atom> stale;
+    for (auto &[key, value] : entries)
+    {
+        if (stale.size() >= 500)
+            break;
+        avm::ScriptObject *entity = as_object(key);
+        // MapEntity.deactivateEntity() (removed from the map) nulls _container. A clip still
+        // counting on a removed key finds no count (null) and leaves it.
+        if (entity && ours(entity) && read_slot(entity, "_container") == NULL_ATOM)
+            stale.push_back(key);
+    }
+    for (Atom key : stale)
+    {
+        // DictionaryExtensions.remove(dict, key): the method's own code takes the typed Dictionary
+        // as a pointer and the untyped key as an atom
+        f.dictionaries->call(f.remove_key_index, lookup, key);
+        if (!installed())
+            return;
+    }
+    count(SHIPS, stale.size());
+}
+
+// The listeners of 2D ship views whose ship left the map, off Settings.hoverShips.changed (in the
+// 3D client Ship3D removes its own)
+void LeakCleaner::prune_hover_listeners()
+{
+    auto &f = m_ships2d;
+    if (!active(SHIPS) || !f.settings || !ours(f.settings))
+        return;
+    avm::ScriptObject *hover = as_object(read_slot(f.settings, "hoverShips"));
+    avm::ScriptObject *signal = hover && is_class(hover, "BindableBoolean") ? as_object(read_slot(hover, "changed")) : nullptr;
+    if (!signal || !is_class(signal, "Signal"))
+    {
+        utils::log("[cleaner: ships] not cleaned: 2D hover listeners (unexpected Settings.hoverShips)\n");
+        f.settings = nullptr;
+        return;
+    }
+
+    // collect first, remove after (as for the HUD listeners)
+    std::vector<avm::ScriptObject *> stale;
+    for (avm::ScriptObject *slot : signal_slots(signal))
+    {
+        if (stale.size() >= 100)
+            break;
+        avm::MethodEnv *env = nullptr;
+        avm::ScriptObject *view = slot_receiver(slot, &env);
+        if (!view || !is_class(view, "Ship2D"))
+            continue; // another listener
+        if (!f.floating_index && !(f.floating_index = method_of(view, "updateFloating")))
+        {
+            utils::log("[cleaner: ships] not cleaned: 2D hover listeners (Ship2D.updateFloating not found)\n");
+            f.settings = nullptr;
+            return;
+        }
+        if (env != view->vtable->methods[f.floating_index])
+            continue; // another method of the view
+        // Ship2D.ship: its ShipDisplayTrait's owner
+        avm::ScriptObject *trait = as_object(read_slot(view, "_trait"));
+        avm::ScriptObject *ship = trait ? as_object(read_slot(trait, "_owner")) : nullptr;
+        if (ship && read_slot(ship, "_container") == NULL_ATOM)
+            stale.push_back(slot);
+    }
+    if (stale.empty())
+        return;
+
+    if (!m_ships.remove_index && !(m_ships.remove_index = method_of(stale.front(), "remove")))
+    {
+        utils::log("[cleaner: ships] not cleaned: 2D hover listeners (Slot.remove not found)\n");
+        f.settings = nullptr;
+        return;
+    }
+    for (avm::ScriptObject *slot : stale)
+    {
+        slot->call(m_ships.remove_index);   // Slot.remove(): hoverShips.changed.remove(listener)
+        if (!installed())
+            return;
+    }
+    count(SHIPS, stale.size());
+}
+
 // ---- tweens ----
 
 bool LeakCleaner::resolve_tweens()
@@ -1301,6 +1475,83 @@ void LeakCleaner::drop_empty_limiters(avm::ScriptObject *view)
             count(MARKERS, 1);
         }
     }
+}
+
+// ---- markers: 2D views ----
+
+// The out of range views on the hero's position.changed at the last pass too: disposeView()
+void LeakCleaner::prune_range_views()
+{
+    auto &f = m_range_views;
+    if (f.off || !active(MARKERS) || !m_game.m_main)
+        return;
+    avm::ScriptObject *screen = m_game.m_screen_manager;
+    if (!ours(screen) || !is_class(screen, "ScreenManager"))
+        return;
+    avm::ScriptObject *map = as_object(read_slot(screen, "_map"));
+    if (!map || !is_class(map, "Map"))
+        return;
+    auto off = [&f](const char *why)
+    {
+        utils::log("[cleaner: markers] not cleaned: 2D out of range views ({})\n", why);
+        f.off = true;
+        f.seen.clear();
+    };
+    if (!f.resolved)
+    {
+        f.resolved = true;
+        const GameLayout::Binding *hero = m_layout.member(map->vtable->traits, "hero", GameLayout::GETTER);
+        if (!hero || !hero->name)
+            return off("Map.hero not found");
+        if (m_layout.classes("OutOfRangeEffect2D").size() != 1)
+            return off("OutOfRangeEffect2D not found");
+        f.hero_mn = hero->name;
+    }
+
+    // Map.hero (getEntityById(Hero.userID): null between maps). A new hero (map change) starts over.
+    avm::ScriptObject *hero = as_object(flash_stuff::get_property(map, f.hero_mn));
+    if (!installed())
+        return;
+    if (hero != f.hero)
+        f.seen.clear();
+    f.hero = hero;
+    avm::ScriptObject *position = hero && ours(hero) ? as_object(read_slot(hero, "_position")) : nullptr;
+    avm::ScriptObject *signal = position && is_class(position, "BindablePointLite") ? as_object(read_slot(position, "changed")) : nullptr;
+    if (!signal)
+        return;
+
+    std::unordered_set<avm::ScriptObject *> now;
+    std::vector<avm::ScriptObject *> stale;
+    for (avm::ScriptObject *slot : signal_slots(signal))
+    {
+        avm::MethodEnv *env = nullptr;
+        avm::ScriptObject *view = slot_receiver(slot, &env);
+        if (!view || !is_class(view, "OutOfRangeEffect2D"))
+            continue; // the hero's own views, other effects
+        if (!f.handler_index && !(f.handler_index = method_of(view, "handlePositionChanged")))
+            return off("handlePositionChanged not found");
+        if (env != view->vtable->methods[f.handler_index])
+            continue;
+        if (f.seen.count(view) && stale.size() < 200)
+            stale.push_back(view);
+        else
+            now.insert(view);
+    }
+    f.seen = std::move(now);
+    if (stale.empty())
+        return;
+
+    if (!f.dispose_index && !(f.dispose_index = method_of(stale.front(), "disposeView")))
+        return off("disposeView not found");
+    // collected first: until its own disposeView() each view stays on the signal
+    for (avm::ScriptObject *view : stale)
+    {
+        // AbstractMapObjectEffect2D.disposeView(): off the hero's signal, then off the effects layer
+        view->call(f.dispose_index);
+        if (!installed())
+            return;
+    }
+    count(MARKERS, stale.size());
 }
 
 // ---- lights ----
