@@ -15,7 +15,7 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "markers",   "disposed", "out of range markers (2D: their views), empty marker containers, heat seeking rocket markers" },
     { "particles", "disposed", "particle clones: repair robot sparks, engine and speed buff effects, old lock markers" },
     { "cannons",   "released", "cannon shot effects (made one-shot)" },
-    { "meshes",    "disposed", "pooled meshes and cached laser, rocket and marker meshes the game dropped" },
+    { "meshes",    "disposed", "pooled meshes and cached laser, rocket and marker meshes the game dropped, unused debug axes" },
     { "models",    "released", "disposed 3D models and textures from their use counters" },
     { "materials", "disposed", "prototype materials of freed managers" },
     { "lights",    "released", "disposed materials and dropped particle templates from the light picker" },
@@ -28,7 +28,7 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "features",  "removed",  "duplicate space search listeners of the features menu (one per revive)" },
     { "logs",      "released", "old gate builder log lines, duplicate log window mediators (their window listeners)" },
     { "tweens",    "unlinked", "finished tweens" },
-    { "downloads", "reset",    "download try counters after successful downloads" },
+    { "downloads", "cleared",  "download try counters and lazy loader entries after successful downloads" },
 };
 
 static inline bool is_object_atom(Atom a) { return (a & 7) == 1 && (a & ~Atom(7)) != 0; }
@@ -348,6 +348,14 @@ static const GameLayout::Spec SPECS[] = {
     { "MapEntity", "_position", GameLayout::FIELD, false, 0x6afc1cfa32c3a2b8, 1 },
     { "BindablePointLite", nullptr, GameLayout::CLASS, false, 0x715d285639ec1a93, 0 },
     { "BindablePointLite", "changed", GameLayout::FIELD, false, 0x715d285639ec1a93, 0 },
+    { "DefaultMaterialManager", nullptr, GameLayout::CLASS, true, 0x2055f8ee0f88ed3a, 0 },
+    { "DefaultMaterialManager", "_defaultMaterial", GameLayout::FIELD, true, 0x2055f8ee0f88ed3a, 1 },
+    { "Trident", nullptr, GameLayout::CLASS, false, 0xf776a3fe72cb14f2, 0 },
+    { "NewLazyFileCollectionLoader", nullptr, GameLayout::CLASS, false, 0xcbe9b8d1eb39e4dc, 0 },
+    { "NewLazyFileCollectionLoader", "assetLoaded", GameLayout::METHOD, false, 0xcbe9b8d1eb39e4dc, 1 },
+    { "NewLazyFileCollectionLoader", "_onRemoveCallback", GameLayout::FIELD, false, 0xcbe9b8d1eb39e4dc, 4 },
+    { "AssetsProxy", nullptr, GameLayout::CLASS, false, 0xfe3c3c9d68045ed6, 0 },
+    { "AssetsProxy", "onRemoveNewLazyFileCollectionLoaderCallback", GameLayout::METHOD, false, 0xfe3c3c9d68045ed6, 11 },
 };
 
 // ---- common ----
@@ -369,6 +377,7 @@ void LeakCleaner::reset()
     m_ships = {};
     m_ships2d = {};
     m_range_views = {};
+    m_axes = {};
     m_features = {};
     m_tween_lite = nullptr;
     m_views = {};
@@ -463,6 +472,9 @@ void LeakCleaner::tick()
         if (!installed())
             return;
         prune_range_views();
+        if (!installed())
+            return;
+        dispose_debug_axes();
         if (!installed())
             return;
         prune_list_items();
@@ -1005,7 +1017,11 @@ std::vector<avm::ScriptObject *> LeakCleaner::signal_slots(avm::ScriptObject *si
 
 avm::ScriptObject *LeakCleaner::slot_receiver(avm::ScriptObject *slot, avm::MethodEnv **env)
 {
-    avm::ScriptObject *closure = as_object(read_slot(slot, "_listener"));
+    return closure_receiver(as_object(read_slot(slot, "_listener")), env);
+}
+
+avm::ScriptObject *LeakCleaner::closure_receiver(avm::ScriptObject *closure, avm::MethodEnv **env)
+{
     if (!closure || !is_class(closure, "MethodClosure"))
         return nullptr;
     // a bound method: its receiver, and the MethodEnv it calls
@@ -2132,6 +2148,57 @@ void LeakCleaner::dispose_pooled_meshes(avm::ScriptObject *pool_class)
     }
 }
 
+// ---- meshes: debug axes ----
+
+// The Tridents on away3d's default material (DefaultMaterialManager._defaultMaterial._owners):
+// only the debug axes of Map and POIZoneManager, never shown. Resolved on the first pass.
+void LeakCleaner::dispose_debug_axes()
+{
+    auto &f = m_axes;
+    if (!active(MESHES) || !m_game.m_main)
+        return;
+    if (!f.resolved)
+    {
+        f.resolved = true;
+        const char *why = nullptr;
+        avm::ScriptObject *manager = class_object("DefaultMaterialManager", &why);
+        if (manager && !slot_name(manager, "_defaultMaterial"))
+            why = "DefaultMaterialManager._defaultMaterial not found";
+        else if (manager && m_layout.classes("Trident").size() != 1)
+            why = "Trident not found";
+        else if (manager)
+            f.manager = manager;
+        if (!f.manager)
+            utils::log("[cleaner: meshes] not cleaned: debug axes ({})\n", why);
+    }
+    if (!f.manager || !ours(f.manager))
+        return;
+
+    // null until the first mesh without a material
+    avm::ScriptObject *material = as_object(read_slot(f.manager, "_defaultMaterial"));
+    if (!material || !ours(material))
+        return;
+    // collect first, dispose after: each dispose() takes its Trident out of the list
+    std::vector<avm::ScriptObject *> axes;
+    for (avm::ScriptObject *owner : vector_objects(as_object(read_slot(material, "_owners"))))
+    {
+        if (axes.size() >= 100)
+            break;
+        if (ours(owner) && is_class(owner, "Trident"))
+            axes.push_back(owner);
+    }
+    for (avm::ScriptObject *trident : axes)
+    {
+        if (uint32_t dispose = method_of(trident, "dispose"))   // Mesh.dispose()
+        {
+            trident->call(dispose);
+            count(MESHES, 1);
+        }
+        if (!installed())
+            return;
+    }
+}
+
 // ---- zones ----
 
 bool LeakCleaner::resolve_zones()
@@ -2906,22 +2973,38 @@ void LeakCleaner::dispose_lock_views(avm::ScriptObject *display)
 
 // ---- downloads ----
 
+// Try counters and lazy loaders: either one is cleaned without the other
 bool LeakCleaner::resolve_downloads()
 {
     const char *why = nullptr;
-    avm::VTable *finisher = instance_vtable("FileCollectionFinisher", &why);
+    const bool tries = hook_download_tries(&why);
+    if (!tries)
+        utils::log("[cleaner: downloads] not cleaned: download try counters ({})\n", why);
+    const bool lazy = hook_lazy_loaders(&why);
+    if (!lazy)
+        utils::log("[cleaner: downloads] not cleaned: lazy loaders ({})\n", why);
+    return tries || lazy ? ready(DOWNLOADS)
+                         : disable(DOWNLOADS, "neither FileCollectionFinisher nor NewLazyFileCollectionLoader found");
+}
+
+bool LeakCleaner::hook_download_tries(const char **why)
+{
+    avm::VTable *finisher = instance_vtable("FileCollectionFinisher", why);
     if (!finisher)
-        return disable(DOWNLOADS, why);
-    avm::VTable *file = instance_vtable("FileVO", &why);
+        return false;
+    avm::VTable *file = instance_vtable("FileVO", why);
     if (!file)
-        return disable(DOWNLOADS, why);
+        return false;
     if (!m_layout.member(finisher->traits, "_fileVO", GameLayout::FIELD)
         || !m_layout.member(file->traits, "numTries", GameLayout::FIELD))
-        return disable(DOWNLOADS, "FileCollectionFinisher or FileVO members not found");
+    {
+        *why = "FileCollectionFinisher or FileVO members not found";
+        return false;
+    }
     // private, inherited by every finisher class (one method id)
-    avm::MethodEnv *env = hookable(finisher, "handleFileLoad", &why);
+    avm::MethodEnv *env = hookable(finisher, "handleFileLoad", why);
     if (!env)
-        return disable(DOWNLOADS, why);
+        return false;
     hook_before(env, [this](avm::ScriptObject *finisher, uint32_t, uintptr_t *)
     {
         if (!active(DOWNLOADS) || !ours(finisher))
@@ -2933,5 +3016,49 @@ bool LeakCleaner::resolve_downloads()
         if ((tries & 7) == 6 && (intptr_t(tries) >> 3) > 0 && write_slot(file, "numTries", int_atom(0)))
             count(DOWNLOADS, 1);
     });
-    return ready(DOWNLOADS);
+    return true;
+}
+
+bool LeakCleaner::hook_lazy_loaders(const char **why)
+{
+    avm::VTable *loader = instance_vtable("NewLazyFileCollectionLoader", why);
+    if (!loader)
+        return false;
+    if (!m_layout.member(loader->traits, "_onRemoveCallback", GameLayout::FIELD))
+    {
+        *why = "NewLazyFileCollectionLoader._onRemoveCallback not found";
+        return false;
+    }
+    avm::VTable *proxy = instance_vtable("AssetsProxy", why);
+    if (!proxy)
+        return false;
+    if (!m_layout.member(proxy->traits, "onRemoveNewLazyFileCollectionLoaderCallback", GameLayout::METHOD))
+    {
+        *why = "AssetsProxy.onRemoveNewLazyFileCollectionLoaderCallback not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(loader, "assetLoaded", why);
+    if (!env)
+        return false;
+    hook_before(env, [this](avm::ScriptObject *loader, uint32_t, uintptr_t *) { drop_lazy_loader(loader); });
+    return true;
+}
+
+// Runs before NewLazyFileCollectionLoader.assetLoaded() (its download succeeded): the loader's own
+// onRemove callback, AssetsProxy.onRemoveNewLazyFileCollectionLoaderCallback(loader) (delete
+// _lazyLoaderObjects[loader]), as a failed download calls it. The file collection's callback keeps
+// the loader alive through assetLoaded() and the callbacks it runs.
+void LeakCleaner::drop_lazy_loader(avm::ScriptObject *loader)
+{
+    if (!active(DOWNLOADS) || !ours(loader))
+        return;
+    avm::MethodEnv *env = nullptr;
+    avm::ScriptObject *proxy = closure_receiver(as_object(read_slot(loader, "_onRemoveCallback")), &env);
+    if (!proxy || !ours(proxy) || !is_class(proxy, "AssetsProxy"))
+        return;
+    const uint32_t remove = method_of(proxy, "onRemoveNewLazyFileCollectionLoaderCallback");
+    if (!remove || env != proxy->vtable->methods[remove])
+        return; // another callback
+    proxy->call(remove, loader);   // a typed parameter: the object itself
+    count(DOWNLOADS, 1);
 }

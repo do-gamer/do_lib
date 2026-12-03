@@ -160,6 +160,8 @@ private:
     // the receiver of a Slot's listener when it is a bound method, and the MethodEnv it calls
     // (nullptr for any other listener)
     avm::ScriptObject *slot_receiver(avm::ScriptObject *slot, avm::MethodEnv **env);
+    // the same for a Function: a bound method's receiver and MethodEnv, nullptr for any other one
+    avm::ScriptObject *closure_receiver(avm::ScriptObject *closure, avm::MethodEnv **env);
 
     // lists: setting a name of a component of the game's UI framework registers it in
     // UIInstanceRepository under that name, and only dispose() unregisters it, by the name it has
@@ -227,7 +229,16 @@ private:
     // passes the 5 tries and the next failed download of that file is final: no retry, and a ship
     // stays a 2D placeholder until the game reloads. Before the finisher handles a successful
     // download (handleFileLoad), set the count back to 0.
+    // And a leak: AssetsProxy.lazyLoad() keeps each NewLazyFileCollectionLoader it makes in
+    // _lazyLoaderObjects with the loader as the key, but looks loaders up by the asset's key (never
+    // found: every call makes a new one), and only a failed download takes the entry out
+    // (onRemoveNewLazyFileCollectionLoaderCallback). Every loader whose download succeeded stays for
+    // the session (the 2D client: ~200 an hour). Optional: before its assetLoaded(), take its entry
+    // out with that same callback (nothing reads the entries).
     bool resolve_downloads();
+    bool hook_download_tries(const char **why);
+    bool hook_lazy_loaders(const char **why);
+    void drop_lazy_loader(avm::ScriptObject *loader);
 
     struct
     {
@@ -418,6 +429,19 @@ private:
     bool resolve_meshes();
     bool hook_pooled_meshes(const char **why);
     void dispose_pooled_meshes(avm::ScriptObject *pool_class);
+
+    // meshes (debug axes): every Map and its POIZoneManager make an away3d Trident (debug axes, a
+    // mesh with 4 materials and their passes) that nothing uses or disposes: 2 per map change and
+    // revive. A mesh made without a material takes away3d's default material, which lists it as an
+    // owner, so each Trident stays alive there. The 2D client keeps every one (~24 an hour), the 3D
+    // client only the current map's. Optional: every 15 s dispose the Tridents on the default
+    // material's owner list (Mesh.dispose(): material = null takes it off).
+    void dispose_debug_axes();
+    struct
+    {
+        bool resolved = false;
+        avm::ScriptObject *manager = nullptr;   // DefaultMaterialManager$ (statics); nullptr: not cleaned
+    } m_axes;
 
     // zones: TileMapPoizone3D (the tiles of a poison/radiation zone) makes its own materials
     // (subscribed to the shared light picker) and a mesh per tile, and its dispose() (every redraw

@@ -187,11 +187,11 @@ With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
 
 | Part | Leak |
 |---|---|
-| `ships` | dead ships kept alive by their HUD's lock listener; ship 3D views stay registered on shared animation nodes; the HUD view of an ended warning (low HP, radiation) is never taken off the HUD, keeping its effect alive |
-| `markers` | out of range markers are never disposed; an out of range effect that hit the marker limit leaves its empty marker container on the map for good; heat seeking rocket markers are never disposed |
+| `ships` | dead ships kept alive by their HUD's lock listener; ship 3D views stay registered on shared animation nodes; the HUD view of an ended warning (low HP, radiation) is never taken off the HUD, keeping its effect alive; 2D client: every entity hit near the hero stays a key of the damage clip counts, and every 2D ship view keeps its hover setting listener (and its ship) |
+| `markers` | out of range markers are never disposed (2D client: their views, on the hero's position signal); an out of range effect that hit the marker limit leaves its empty marker container on the map for good; heat seeking rocket markers are never disposed |
 | `particles` | particle effect clones are never disposed: repair robots' sparks; a ship's engine and speed buff effects when its view goes (they stay on the shared particle geometry for the whole session); the lock marker clones cached per lock type, dropped on map change |
 | `cannons` | cannon shot effects stay registered on the attacking ship and the effect views |
-| `meshes` | pooled rocket meshes are never disposed when the game clears its pools (map change), and the cached laser, rocket and marker meshes are dropped on map change without being disposed |
+| `meshes` | pooled rocket meshes are never disposed when the game clears its pools (map change), and the cached laser, rocket and marker meshes are dropped on map change without being disposed; every map makes two unused debug axes meshes that stay on away3d's default material (the 2D client keeps all of them) |
 | `models` | disposed 3D models and textures stay referenced by their loader's use counter |
 | `materials` | material managers never dispose their prototype material |
 | `lights` | disposed materials stay registered on the shared light picker (x-ray materials, outline passes), and so do the passes of shader methods removed from a material (effect outlines); a particle template the cache drops at a map reset (every revive) stays on the particle light picker with its meshes and geometries |
@@ -204,11 +204,12 @@ With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
 | `features` | every map change and revive adds one more space search listener of the features menu (its red dot) and never removes the old ones: each change of the space search data runs all of them |
 | `logs` | the gate builder's log keeps a line (clip, text, tooltip) for every spin result; every map change registers a new log window mediator, and the ignored duplicate keeps its listeners on the log window |
 | `tweens` | finished GreenSock tweens keep their old list links (chains of dead ships) |
-| `downloads` | not a leak: the game never resets a file's download try counter, so after a few downloads of a model (again after map changes) one failed download is final and the ship stays a 2D placeholder |
+| `downloads` | the game never resets a file's download try counter, so after a few downloads of a model (again after map changes) one failed download is final and the ship stays a 2D placeholder; every lazy loader whose download succeeded stays in the asset proxy's loader list |
 
-`tooltips`, `lists` and the dead ships of `ships` run every 15 s, the others hook the game
-method where the leak starts. If a game update changes the classes a part relies on, it logs
-`[cleaner: <part>] disabled: <reason>` and stays off; a part that cleans several things logs
+`tooltips`, `lists`, the dead ships of `ships`, the 2D views of `markers` and the debug axes of
+`meshes` run every 15 s, the others hook the game method where the leak starts. If a game update
+changes the classes a part relies on, it logs `[cleaner: <part>] disabled: <reason>` and stays
+off; a part that cleans several things logs
 `[cleaner: <part>] not cleaned: <what> (<reason>)` for the one it can't and cleans the rest.
 
 The game classes and members the cleaner uses are found by name, or on a client without the
