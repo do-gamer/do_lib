@@ -98,7 +98,8 @@ private:
     uint32_t method_of(avm::ScriptObject *obj, const char *name);
     // obj's class is exactly this one
     bool is_class(avm::ScriptObject *obj, const char *class_name);
-    // elements of a Vector.<SomeClass>
+    // elements of a Vector.<SomeClass>: all its atoms, or its objects
+    bool vector_atoms(avm::ScriptObject *vec, std::vector<Atom> &out);
     std::vector<avm::ScriptObject *> vector_objects(avm::ScriptObject *vec);
 
     // The lookups above run for every object the hooks see. Cached by VM pointer (Traits or
@@ -239,6 +240,22 @@ private:
     bool hook_download_tries(const char **why);
     bool hook_lazy_loaders(const char **why);
     void drop_lazy_loader(avm::ScriptObject *loader);
+    // And the unload list: with Settings.unloadResources (on by default) every finished download is
+    // added to UnloadFinisherProxy's list, which only a map change empties (disposing each). A 3D
+    // model's finisher (DefaultFinisher, GeometryLoader) is added and disposed right away, so the
+    // list keeps disposed records: ~700 an hour while the ship stays on one map. Its second dispose
+    // at the map change does nothing (the file collection stopped listening at the first). Optional:
+    // before addFinisher(), take the disposed DefaultFinishers out with the list's own removeAt().
+    bool hook_unload_list(const char **why);
+    void prune_unload_list(avm::ScriptObject *proxy);
+    bool find_remove_at(avm::ScriptObject *list);
+    struct
+    {
+        bool off = false;                 // not cleaned (logged)
+        avm::VTable *list_vtable = nullptr;
+        uint32_t remove_at = 0;           // vtable index of the list's Vector removeAt(index)
+        bool number_index = false;        // removeAt(index:Number) rather than int
+    } m_unload;
 
     // sounds: AudioManager.playSoundEffect() pushes every sound it plays that isn't unique onto its
     // static currentlyPlayingStackingSounds, and only a one-shot played with checkCount false

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <unordered_set>
 
 #include "darkorbit.h"
@@ -28,7 +29,7 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "features",  "removed",  "duplicate space search listeners of the features menu (one per revive)" },
     { "logs",      "released", "old gate builder log lines, duplicate log window mediators (their window listeners)" },
     { "tweens",    "unlinked", "finished tweens, looping timelines of disposed 2D map assets" },
-    { "downloads", "cleared",  "download try counters and lazy loader entries after successful downloads" },
+    { "downloads", "cleared",  "download try counters and lazy loader entries after successful downloads, disposed downloads in the unload list" },
     { "sounds",    "released", "finished sound channels from the game's list of playing sounds" },
 };
 
@@ -374,6 +375,12 @@ static const GameLayout::Spec SPECS[] = {
     { "AudioManager", nullptr, GameLayout::CLASS, true, 0x93ca805fbd6da68d, 0 },
     { "AudioManager", "currentlyPlayingStackingSounds", GameLayout::FIELD, true, 0x93ca805fbd6da68d, 9 },
     { "AudioManager", "removeLoop", GameLayout::METHOD, true, 0x93ca805fbd6da68d, 18 },
+    { "UnloadFinisherProxy", nullptr, GameLayout::CLASS, false, 0x0e8be844cf0a3725, 0 },
+    { "UnloadFinisherProxy", "addFinisher", GameLayout::METHOD, false, 0x0e8be844cf0a3725, 2 },
+    { "Proxy", nullptr, GameLayout::CLASS, false, 0xa9056e4ec51d71ea, 0 },
+    { "Proxy", "data", GameLayout::FIELD, false, 0xa9056e4ec51d71ea, 0 },
+    { "DefaultFinisher", nullptr, GameLayout::CLASS, false, 0xd4d0e260c2849605, 0 },
+    { "FileCollectionFinisher", "_data", GameLayout::FIELD, false, 0x3967c53807e4eb4b, 0 },
 };
 
 // ---- common ----
@@ -404,6 +411,7 @@ void LeakCleaner::reset()
     m_builder = {};
     m_lists = {};
     m_sounds = {};
+    m_unload = {};
     m_cannon_shot = nullptr;
 }
 
@@ -727,13 +735,12 @@ bool LeakCleaner::write_slot(avm::ScriptObject *obj, const char *name, Atom valu
 }
 
 // Elements of a Vector.<SomeClass> (ObjectVectorObject: storage block, u32 length, atoms from the
-// block's first item; measured). Empty for anything else.
-std::vector<avm::ScriptObject *> LeakCleaner::vector_objects(avm::ScriptObject *vec)
+// block's first item; measured), nulls included. False (none) for anything else.
+bool LeakCleaner::vector_atoms(avm::ScriptObject *vec, std::vector<Atom> &out)
 {
     static const char OBJECT_VECTOR[] = "Vector.<object>";   // m_class_checks key
-    std::vector<avm::ScriptObject *> out;
     if (!vec)
-        return out;
+        return false;
     check_caches();
     const LookupKey key { vec->vtable->traits, OBJECT_VECTOR };
     auto it = m_class_checks.find(key);
@@ -745,17 +752,30 @@ std::vector<avm::ScriptObject *> LeakCleaner::vector_objects(avm::ScriptObject *
                                              && name != "Vector.<Number>").first;
     }
     if (!it->second)
-        return out;
+        return false;
     const uintptr_t base = reinterpret_cast<uintptr_t>(vec);
     const uintptr_t storage = memory::read<uintptr_t>(base + offsets::vector_storage);
     const uint32_t length = memory::read<uint32_t>(base + offsets::vector_length);
     if (!storage || avm::get_block_header(reinterpret_cast<void *>(storage))->gc != m_game.m_gc
         || offsets::list_first_item + size_t(length) * sizeof(Atom)
                > avm::get_block_header(reinterpret_cast<void *>(storage))->size)
-        return out;
+        return false;
+    out.reserve(out.size() + length);
     for (uint32_t i = 0; i < length; i++)
+        out.push_back(memory::read<Atom>(storage + offsets::list_first_item + i * sizeof(Atom)));
+    return true;
+}
+
+// The objects of a Vector.<SomeClass>, without its nulls
+std::vector<avm::ScriptObject *> LeakCleaner::vector_objects(avm::ScriptObject *vec)
+{
+    std::vector<Atom> atoms;
+    std::vector<avm::ScriptObject *> out;
+    if (!vector_atoms(vec, atoms))
+        return out;
+    for (Atom a : atoms)
     {
-        if (avm::ScriptObject *o = as_object(memory::read<Atom>(storage + offsets::list_first_item + i * sizeof(Atom))))
+        if (avm::ScriptObject *o = as_object(a))
             out.push_back(o);
     }
     return out;
@@ -3133,8 +3153,12 @@ bool LeakCleaner::resolve_downloads()
     const bool lazy = hook_lazy_loaders(&why);
     if (!lazy)
         utils::log("[cleaner: downloads] not cleaned: lazy loaders ({})\n", why);
-    return tries || lazy ? ready(DOWNLOADS)
-                         : disable(DOWNLOADS, "neither FileCollectionFinisher nor NewLazyFileCollectionLoader found");
+    const bool unload = hook_unload_list(&why);
+    if (!unload)
+        utils::log("[cleaner: downloads] not cleaned: unload list ({})\n", why);
+    return tries || lazy || unload
+               ? ready(DOWNLOADS)
+               : disable(DOWNLOADS, "neither FileCollectionFinisher, NewLazyFileCollectionLoader nor UnloadFinisherProxy found");
 }
 
 bool LeakCleaner::hook_download_tries(const char **why)
@@ -3211,6 +3235,83 @@ void LeakCleaner::drop_lazy_loader(avm::ScriptObject *loader)
         return; // another callback
     proxy->call(remove, loader);   // a typed parameter: the object itself
     count(DOWNLOADS, 1);
+}
+
+bool LeakCleaner::hook_unload_list(const char **why)
+{
+    avm::VTable *proxy = instance_vtable("UnloadFinisherProxy", why);
+    if (!proxy)
+        return false;
+    const auto &finishers = m_layout.classes("DefaultFinisher");
+    if (!m_layout.member(proxy->traits, "data", GameLayout::FIELD) || finishers.empty()
+        || !m_layout.member(finishers.front(), "_data", GameLayout::FIELD))
+    {
+        *why = "UnloadFinisherProxy.data or DefaultFinisher._data not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(proxy, "addFinisher", why);
+    if (!env)
+        return false;
+    hook_before(env, [this](avm::ScriptObject *proxy, uint32_t, uintptr_t *) { prune_unload_list(proxy); });
+    return true;
+}
+
+// The list's own Vector removeAt(index), checked once: one parameter, an int (uint) or a Number
+bool LeakCleaner::find_remove_at(avm::ScriptObject *list)
+{
+    m_unload.list_vtable = list->vtable;
+    m_unload.remove_at = 0;
+    const uint32_t index = method_of(list, "removeAt");
+    avm::MethodEnv *env = index ? list->vtable->methods[index] : nullptr;
+    avm::MethodSignature *sig = env && env->method_info ? flash_stuff::get_method_signature(env->method_info) : nullptr;
+    avm::Traits *param = sig && sig->param_count == 1 ? sig->paramTraits(1) : nullptr;
+    const uint8_t type = param ? param->builtinType : avm::BUILTIN_none;
+    if (type != avm::BUILTIN_int && type != avm::BUILTIN_uint && type != avm::BUILTIN_number)
+    {
+        utils::log("[cleaner: downloads] not cleaned: unload list (Vector removeAt {})\n",
+                   !env ? "not found" : "has another signature");
+        m_unload.off = true;
+        return false;
+    }
+    m_unload.remove_at = index;
+    m_unload.number_index = type == avm::BUILTIN_number;
+    return true;
+}
+
+// Runs before UnloadFinisherProxy.addFinisher(): the DefaultFinishers its list (Proxy.data, a
+// Vector.<FileCollectionFinisher>) holds that were disposed already (_data null; a finisher keeps
+// its data until dispose()) leave it, from the last one back, so the indices stay right.
+void LeakCleaner::prune_unload_list(avm::ScriptObject *proxy)
+{
+    if (!active(DOWNLOADS) || m_unload.off || !ours(proxy))
+        return;
+    avm::ScriptObject *list = as_object(read_slot(proxy, "data"));
+    std::vector<Atom> items;
+    if (!list || !ours(list) || !vector_atoms(list, items))
+        return;
+    std::vector<uint32_t> disposed;
+    for (uint32_t i = 0; i < items.size(); i++)
+    {
+        avm::ScriptObject *finisher = as_object(items[i]);
+        if (finisher && ours(finisher) && is_class(finisher, "DefaultFinisher")
+            && read_slot(finisher, "_data") == NULL_ATOM)
+            disposed.push_back(i);
+    }
+    if (disposed.empty())
+        return;
+    if (list->vtable != m_unload.list_vtable && !find_remove_at(list))
+        return;
+    for (auto it = disposed.rbegin(); it != disposed.rend(); ++it)
+    {
+        uintptr_t index = *it;
+        if (m_unload.number_index)
+        {
+            const double d = *it;
+            std::memcpy(&index, &d, sizeof(index));
+        }
+        list->call(m_unload.remove_at, index);
+    }
+    count(DOWNLOADS, disposed.size());
 }
 
 // ---- sounds ----
