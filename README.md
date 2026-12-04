@@ -187,7 +187,7 @@ With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
 
 | Part | Leak |
 |---|---|
-| `ships` | dead ships kept alive by their HUD's lock listener; ship 3D views stay registered on shared animation nodes; the HUD view of an ended warning (low HP, radiation) is never taken off the HUD, keeping its effect alive; 2D client: every entity hit near the hero stays a key of the damage clip counts, and every 2D ship view keeps its hover setting listener (and its ship) |
+| `ships` | dead ships kept alive by their HUD's lock listener; ship 3D views stay registered on shared animation nodes; the HUD view of an ended warning (low HP, radiation) is never taken off the HUD, keeping its effect alive; 2D client: every entity hit near the hero stays a key of the damage clip counts, and every 2D ship view keeps its hover setting listener (and its ship); at max 3D effects quality every scatter laser effect keeps its settings listener, and with it its ship's 3D view |
 | `markers` | out of range markers are never disposed (2D client: their views, on the hero's position signal); an out of range effect that hit the marker limit leaves its empty marker container on the map for good; heat seeking rocket markers are never disposed |
 | `particles` | particle effect clones are never disposed: repair robots' sparks; a ship's engine and speed buff effects when its view goes (they stay on the shared particle geometry for the whole session); the lock marker clones cached per lock type, dropped on map change |
 | `cannons` | cannon shot effects stay registered on the attacking ship and the effect views |
@@ -205,11 +205,12 @@ With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
 | `logs` | the gate builder's log keeps a line (clip, text, tooltip) for every spin result; every map change registers a new log window mediator, and the ignored duplicate keeps its listeners on the log window |
 | `tweens` | finished GreenSock tweens keep their old list links (chains of dead ships); a 2D map asset that leaves kills the tweens of its views but not their looping timelines, which stay on the root timeline for good |
 | `downloads` | the game never resets a file's download try counter, so after a few downloads of a model (again after map changes) one failed download is final and the ship stays a 2D placeholder; every lazy loader whose download succeeded stays in the asset proxy's loader list |
+| `sounds` | with sound effects on, the sound channel of every shot of the hero's lasers and rockets stays in the game's list of playing sounds until the next map change |
 
-`tooltips`, `lists`, the dead ships of `ships`, the 2D views of `markers` and the debug axes of
-`meshes` run every 15 s, the others hook the game method where the leak starts. If a game update
-changes the classes a part relies on, it logs `[cleaner: <part>] disabled: <reason>` and stays
-off; a part that cleans several things logs
+`tooltips`, `lists`, `sounds`, the dead ships of `ships`, the 2D views of `markers` and the debug
+axes of `meshes` run every 15 s, the others hook the game method where the leak starts. If a game
+update changes the classes a part relies on, it logs `[cleaner: <part>] disabled: <reason>` and
+stays off; a part that cleans several things logs
 `[cleaner: <part>] not cleaned: <what> (<reason>)` for the one it can't and cleans the rest.
 
 The game classes and members the cleaner uses are found by name, or on a client without the

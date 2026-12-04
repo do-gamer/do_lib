@@ -11,7 +11,7 @@
 // the order of the per-minute line: 3D (ships and their effects, then models, materials and
 // render lists), then UI, then the rest
 const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
-    { "ships",     "released", "dead ships kept by their HUD's lock listener, 2D damage counts and hover listeners, ship views on shared animations, ended warning views" },
+    { "ships",     "released", "dead ships kept by their HUD's lock listener, 2D damage counts and hover listeners, ship views on shared animations, ended warning views, scatter laser listeners" },
     { "markers",   "disposed", "out of range markers (2D: their views), empty marker containers, heat seeking rocket markers" },
     { "particles", "disposed", "particle clones: repair robot sparks, engine and speed buff effects, old lock markers" },
     { "cannons",   "released", "cannon shot effects (made one-shot)" },
@@ -29,6 +29,7 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "logs",      "released", "old gate builder log lines, duplicate log window mediators (their window listeners)" },
     { "tweens",    "unlinked", "finished tweens, looping timelines of disposed 2D map assets" },
     { "downloads", "cleared",  "download try counters and lazy loader entries after successful downloads" },
+    { "sounds",    "released", "finished sound channels from the game's list of playing sounds" },
 };
 
 static inline bool is_object_atom(Atom a) { return (a & 7) == 1 && (a & ~Atom(7)) != 0; }
@@ -363,6 +364,16 @@ static const GameLayout::Spec SPECS[] = {
     { "StandartViewContainer", "_tweens", GameLayout::FIELD, false, 0x6dda40b3ef533157, 6 },
     { "FactoryTween", nullptr, GameLayout::CLASS, false, 0x8e8c19b1242fd526, 0 },
     { "FactoryTween", "_timeline", GameLayout::FIELD, false, 0x8e8c19b1242fd526, 0 },
+    { "ScatterLaserEffect3D", nullptr, GameLayout::CLASS, false, 0xa41681c63842b047, 0 },
+    { "ScatterLaserEffect3D", "disposeView", GameLayout::METHOD, false, 0xa41681c63842b047, 4 },
+    { "ScatterLaserEffect3D", "handleQualityChanged", GameLayout::METHOD, false, 0xa41681c63842b047, 0 },
+    { "Settings3D", nullptr, GameLayout::CLASS, true, 0xb7a164f43de4e30f, 0 },
+    { "Settings3D", "effects", GameLayout::FIELD, true, 0xb7a164f43de4e30f, 2 },
+    { "BindableSettings", nullptr, GameLayout::CLASS, false, 0x395f1c83d9d5aecf, 0 },
+    { "BindableSettings", "max", GameLayout::FIELD, false, 0x395f1c83d9d5aecf, 4 },
+    { "AudioManager", nullptr, GameLayout::CLASS, true, 0x93ca805fbd6da68d, 0 },
+    { "AudioManager", "currentlyPlayingStackingSounds", GameLayout::FIELD, true, 0x93ca805fbd6da68d, 9 },
+    { "AudioManager", "removeLoop", GameLayout::METHOD, true, 0x93ca805fbd6da68d, 18 },
 };
 
 // ---- common ----
@@ -392,6 +403,7 @@ void LeakCleaner::reset()
     m_render_passes.clear();
     m_builder = {};
     m_lists = {};
+    m_sounds = {};
     m_cannon_shot = nullptr;
 }
 
@@ -485,6 +497,9 @@ void LeakCleaner::tick()
         if (!installed())
             return;
         prune_list_items();
+        if (!installed())
+            return;
+        prune_sounds();
         if (!installed())
             return;
     }
@@ -1345,6 +1360,8 @@ bool LeakCleaner::resolve_views()
         utils::log("[cleaner: ships] not cleaned: ship views ({})\n", why);
     if (!hook_alert_views(&why))
         utils::log("[cleaner: ships] not cleaned: warning views ({})\n", why);
+    if (!hook_scatter_lasers(&why))
+        utils::log("[cleaner: ships] not cleaned: scatter laser listeners ({})\n", why);
     return true;
 }
 
@@ -1442,6 +1459,68 @@ bool LeakCleaner::hook_alert_views(const char **why)
         count(SHIPS, 1);
     });
     return true;
+}
+
+bool LeakCleaner::hook_scatter_lasers(const char **why)
+{
+    avm::VTable *ivtable = instance_vtable("ScatterLaserEffect3D", why);
+    if (!ivtable)
+        return false;
+    if (!m_layout.member(ivtable->traits, "handleQualityChanged", GameLayout::METHOD))
+    {
+        *why = "ScatterLaserEffect3D.handleQualityChanged not found";
+        return false;
+    }
+    avm::ScriptObject *settings = class_object("Settings3D", why);
+    if (!settings)
+        return false;
+    if (!slot_name(settings, "effects"))
+    {
+        *why = "Settings3D.effects not found";
+        return false;
+    }
+    avm::VTable *bindable = instance_vtable("BindableSettings", why);
+    if (!bindable)
+        return false;
+    if (!m_layout.member(bindable->traits, "max", GameLayout::FIELD))
+    {
+        *why = "BindableSettings.max not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(ivtable, "disposeView", why);
+    if (!env)
+        return false;
+    m_views.settings3d = settings;
+    hook_before(env, [this](avm::ScriptObject *effect, uint32_t, uintptr_t *) { release_scatter_listener(effect); });
+    return true;
+}
+
+// Runs before ScatterLaserEffect3D.disposeView() (also called by its own handleQualityChanged,
+// and again when the effect ends: the second time finds nothing)
+void LeakCleaner::release_scatter_listener(avm::ScriptObject *effect)
+{
+    auto &f = m_views;
+    if (!active(SHIPS) || !f.settings3d || !ours(f.settings3d) || !ours(effect) || !is_class(effect, "ScatterLaserEffect3D"))
+        return;
+    // Settings3D.effects.max.changed (a BindableSettings' BindableBoolean)
+    avm::ScriptObject *effects = as_object(read_slot(f.settings3d, "effects"));
+    avm::ScriptObject *max = effects && is_class(effects, "BindableSettings") ? as_object(read_slot(effects, "max")) : nullptr;
+    avm::ScriptObject *signal = max && is_class(max, "BindableBoolean") ? as_object(read_slot(max, "changed")) : nullptr;
+    if (!signal || !is_class(signal, "Signal"))
+        return;
+    if (!f.quality_index && !(f.quality_index = method_of(effect, "handleQualityChanged")))
+        return;
+    for (avm::ScriptObject *slot : signal_slots(signal))
+    {
+        avm::MethodEnv *env = nullptr;
+        if (slot_receiver(slot, &env) != effect || env != effect->vtable->methods[f.quality_index])
+            continue; // another listener (MapView3D, other effects)
+        if (!m_ships.remove_index && !(m_ships.remove_index = method_of(slot, "remove")))
+            return;
+        slot->call(m_ships.remove_index);   // Slot.remove(): effects.max.changed.remove(listener)
+        count(SHIPS, 1);
+        return;   // added once (the constructor)
+    }
 }
 
 // ---- materials ----
@@ -3132,4 +3211,88 @@ void LeakCleaner::drop_lazy_loader(avm::ScriptObject *loader)
         return; // another callback
     proxy->call(remove, loader);   // a typed parameter: the object itself
     count(DOWNLOADS, 1);
+}
+
+// ---- sounds ----
+
+bool LeakCleaner::resolve_sounds()
+{
+    auto &f = m_sounds;
+    f.resolved = true;
+    const char *why = nullptr;
+    avm::ScriptObject *audio = class_object("AudioManager", &why);
+    if (!audio)
+        return disable(SOUNDS, why);
+    if (!slot_name(audio, "currentlyPlayingStackingSounds"))
+        return disable(SOUNDS, "AudioManager.currentlyPlayingStackingSounds not found");
+    if (!(f.remove_index = method_of(audio, "removeLoop")))   // static
+        return disable(SOUNDS, "AudioManager.removeLoop not found");
+    // SoundChannel.position, read only on SoundChannels
+    if (!(f.position_mn = public_qname(m_game.m_const_pool, "", "position")))
+        return disable(SOUNDS, "public 'position' not found");
+    f.audio = audio;
+    return ready(SOUNDS);
+}
+
+// a Number or int atom as a double (false: neither)
+static bool number_of(Atom a, double *out)
+{
+    if ((a & 7) == 7 && (a & ~Atom(7)))   // kDoubleType
+    {
+        *out = *reinterpret_cast<const double *>(a & ~Atom(7));
+        return true;
+    }
+    if ((a & 7) == 6)                     // kIntptrType
+    {
+        *out = double(intptr_t(a) >> 3);
+        return true;
+    }
+    return false;
+}
+
+// The channels of finished sounds out of AudioManager.currentlyPlayingStackingSounds: those whose
+// position is the same as at the last pass (15 s before)
+void LeakCleaner::prune_sounds()
+{
+    auto &f = m_sounds;
+    if (!active(SOUNDS) || !m_game.m_main)
+        return;
+    if (!f.resolved && !resolve_sounds())
+        return;
+    if (!f.audio || !ours(f.audio))
+        return;
+
+    std::unordered_map<avm::ScriptObject *, double> positions;
+    std::vector<avm::ScriptObject *> finished;
+    for (avm::ScriptObject *channel : vector_objects(as_object(read_slot(f.audio, "currentlyPlayingStackingSounds"))))
+    {
+        if (!ours(channel))
+            continue;
+        if (channel->vtable->traits != f.channel_traits)
+        {
+            // flash.media::SoundChannel (final): position is its getter, on anything else the VM throws
+            avm::Traits *t = channel->vtable->traits;
+            if (t->name() != "SoundChannel" || !t->ns || t->ns->get_uri() != "flash.media")
+                continue;
+            f.channel_traits = t;
+        }
+        double position = 0;
+        if (!number_of(flash_stuff::get_property(channel, f.position_mn), &position))
+            continue;
+        auto last = f.positions.find(channel);
+        if (last != f.positions.end() && last->second == position && finished.size() < 1000)
+            finished.push_back(channel);
+        else
+            positions.emplace(channel, position);
+    }
+    f.positions = std::move(positions);
+
+    // removeLoop(channel): takes it (and its pattern id) out of the list, stop() (done already)
+    for (avm::ScriptObject *channel : finished)
+    {
+        f.audio->call(f.remove_index, channel);   // isFadeOut: its default, false
+        if (!installed())
+            return;
+    }
+    count(SOUNDS, finished.size());
 }

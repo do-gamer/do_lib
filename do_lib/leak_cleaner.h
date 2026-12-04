@@ -41,7 +41,7 @@ private:
     {
         SHIPS, MARKERS, PARTICLES, CANNONS, MESHES, MODELS, MATERIALS, LIGHTS, ZONES, RENDERS,   // 3D
         TOOLTIPS, COUNTDOWNS, LISTS, NEWS, FEATURES, LOGS,                                      // UI
-        TWEENS, DOWNLOADS, PART_COUNT
+        TWEENS, DOWNLOADS, SOUNDS, PART_COUNT
     };
 
     struct Stats
@@ -240,6 +240,25 @@ private:
     bool hook_lazy_loaders(const char **why);
     void drop_lazy_loader(avm::ScriptObject *loader);
 
+    // sounds: AudioManager.playSoundEffect() pushes every sound it plays that isn't unique onto its
+    // static currentlyPlayingStackingSounds, and only a one-shot played with checkCount false
+    // (param6) gets the SOUND_COMPLETE listener that takes it out again. The hero's own laser and
+    // rocket sounds pass true: one SoundChannel per shot stays in the list until the next map change
+    // (AudioManager.cleanup() in ScreenManager's map setter). Only with sound effects on. Every
+    // 15 s, the game's own AudioManager.removeLoop() for the channels whose position didn't move
+    // since the last pass (a finished sound; a playing or looping one moves).
+    bool resolve_sounds();
+    void prune_sounds();
+    struct
+    {
+        bool resolved = false;
+        avm::ScriptObject *audio = nullptr;           // AudioManager$ (statics)
+        uint32_t remove_index = 0;                    // vtable index of AudioManager.removeLoop (static)
+        avm::Multiname *position_mn = nullptr;        // SoundChannel.position (public getter)
+        avm::Traits *channel_traits = nullptr;        // flash.media::SoundChannel, once seen
+        std::unordered_map<avm::ScriptObject *, double> positions;   // the last pass' channels
+    } m_sounds;
+
     struct
     {
         avm::ScriptObject *screen = nullptr;      // ScreenManager (checked)
@@ -300,16 +319,24 @@ private:
     // views (AbstractEffect2D) it doesn't remove itself. The empty Sprite stays on the HUD for
     // good, and through it its AlertEffect, one pair per warning. Before disposeView(), take the
     // view off its parent (the game's MovieClipUtils.removeDisplayObject).
-    bool resolve_views();   // both hooks optional, never disables ships
+    // And a scatter laser effect (ScatterLaserEffect3D), made at max 3D effects quality only, adds
+    // its handleQualityChanged to the static Settings3D.effects.max.changed, and its disposeView()
+    // never removes it: every one keeps its ship's 3D view for the session. Before disposeView(),
+    // Slot.remove() its listener.
+    bool resolve_views();   // all hooks optional, never disables ships
     bool hook_ship_views(const char **why);
     void release_view_listeners(avm::ScriptObject *view);
     bool hook_alert_views(const char **why);
+    bool hook_scatter_lasers(const char **why);
+    void release_scatter_listener(avm::ScriptObject *effect);
     struct
     {
         avm::Multiname *handler_mn = nullptr;     // PrefabView3D.handleAnimPlaybackComplete (private)
         avm::ScriptObject *event_class = nullptr; // AnimationStateEvent$ (PLAYBACK_COMPLETE)
         avm::ScriptObject *clip_utils = nullptr;  // MovieClipUtils (class object: statics)
         uint32_t remove_index = 0;                // vtable index of MovieClipUtils.removeDisplayObject
+        avm::ScriptObject *settings3d = nullptr;  // Settings3D$ (statics); nullptr: scatter lasers not cleaned
+        uint32_t quality_index = 0;               // vtable index of ScatterLaserEffect3D.handleQualityChanged
     } m_views;
 
     // materials: PrefabMaterialManager (one per 3D model in use) builds a prototype material only
