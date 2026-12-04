@@ -203,7 +203,7 @@ With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
 | `news` | every command center news reload adds a duplicate of every news to the per-event lists |
 | `features` | every map change and revive adds one more space search listener of the features menu (its red dot) and never removes the old ones: each change of the space search data runs all of them |
 | `logs` | the gate builder's log keeps a line (clip, text, tooltip) for every spin result; every map change registers a new log window mediator, and the ignored duplicate keeps its listeners on the log window |
-| `tweens` | finished GreenSock tweens keep their old list links (chains of dead ships) |
+| `tweens` | finished GreenSock tweens keep their old list links (chains of dead ships); a 2D map asset that leaves kills the tweens of its views but not their looping timelines, which stay on the root timeline for good |
 | `downloads` | the game never resets a file's download try counter, so after a few downloads of a model (again after map changes) one failed download is final and the ship stays a 2D placeholder; every lazy loader whose download succeeded stays in the asset proxy's loader list |
 
 `tooltips`, `lists`, the dead ships of `ships`, the 2D views of `markers` and the debug axes of

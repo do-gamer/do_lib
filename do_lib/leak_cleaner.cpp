@@ -27,7 +27,7 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "news",      "rebuilt",  "command center news lists (dropped the duplicates)" },
     { "features",  "removed",  "duplicate space search listeners of the features menu (one per revive)" },
     { "logs",      "released", "old gate builder log lines, duplicate log window mediators (their window listeners)" },
-    { "tweens",    "unlinked", "finished tweens" },
+    { "tweens",    "unlinked", "finished tweens, looping timelines of disposed 2D map assets" },
     { "downloads", "cleared",  "download try counters and lazy loader entries after successful downloads" },
 };
 
@@ -356,6 +356,13 @@ static const GameLayout::Spec SPECS[] = {
     { "NewLazyFileCollectionLoader", "_onRemoveCallback", GameLayout::FIELD, false, 0xcbe9b8d1eb39e4dc, 4 },
     { "AssetsProxy", nullptr, GameLayout::CLASS, false, 0xfe3c3c9d68045ed6, 0 },
     { "AssetsProxy", "onRemoveNewLazyFileCollectionLoaderCallback", GameLayout::METHOD, false, 0xfe3c3c9d68045ed6, 11 },
+    { "TweenLite", "kill", GameLayout::METHOD, false, 0x7739d24d41943d67, 9 },
+    { "TimelineMax", nullptr, GameLayout::CLASS, false, 0x021638a2b59133a5, 0 },
+    { "StandartViewContainer", nullptr, GameLayout::CLASS, false, 0x6dda40b3ef533157, 0 },
+    { "StandartViewContainer", "dispose", GameLayout::METHOD, false, 0x6dda40b3ef533157, 8 },
+    { "StandartViewContainer", "_tweens", GameLayout::FIELD, false, 0x6dda40b3ef533157, 6 },
+    { "FactoryTween", nullptr, GameLayout::CLASS, false, 0x8e8c19b1242fd526, 0 },
+    { "FactoryTween", "_timeline", GameLayout::FIELD, false, 0x8e8c19b1242fd526, 0 },
 };
 
 // ---- common ----
@@ -1189,13 +1196,77 @@ bool LeakCleaner::resolve_tweens()
     if ((version & 7) != 7 || *reinterpret_cast<const double *>(version & ~Atom(7)) != 11.36)
         return disable(TWEENS, "unexpected GreenSock version");
 
-    avm::MethodEnv *env = hookable(cls->vtable, "collectRetiredTweens", &why);   // static
-    if (!env)
-        return disable(TWEENS, why);
-
     m_tween_lite = cls;
+    const bool retired = hook_retired_tweens(&why);
+    if (!retired)
+        utils::log("[cleaner: tweens] not cleaned: finished tweens ({})\n", why);
+    const bool assets = hook_asset_timelines(&why);
+    if (!assets)
+        utils::log("[cleaner: tweens] not cleaned: map asset timelines ({})\n", why);
+    return retired || assets ? ready(TWEENS)
+                             : disable(TWEENS, "neither TweenLite.collectRetiredTweens nor StandartViewContainer.dispose found");
+}
+
+bool LeakCleaner::hook_retired_tweens(const char **why)
+{
+    avm::MethodEnv *env = hookable(m_tween_lite->vtable, "collectRetiredTweens", why);   // static
+    if (!env)
+        return false;
     hook_before(env, [this](avm::ScriptObject *, uint32_t, uintptr_t *) { unlink_retired_tweens(); });
-    return ready(TWEENS);
+    return true;
+}
+
+bool LeakCleaner::hook_asset_timelines(const char **why)
+{
+    avm::VTable *container = instance_vtable("StandartViewContainer", why);
+    if (!container)
+        return false;
+    avm::VTable *tween = instance_vtable("FactoryTween", why);
+    if (!tween)
+        return false;
+    avm::VTable *timeline = instance_vtable("TimelineMax", why);
+    if (!timeline)
+        return false;
+    if (!m_layout.member(container->traits, "_tweens", GameLayout::FIELD)
+        || !m_layout.member(tween->traits, "_timeline", GameLayout::FIELD)
+        || !m_layout.member(timeline->traits, "kill", GameLayout::METHOD)
+        || !m_layout.member(timeline->traits, "gc", GameLayout::FIELD))
+    {
+        *why = "StandartViewContainer, FactoryTween or TimelineMax members not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(container, "dispose", why);
+    if (!env)
+        return false;
+    hook_before(env, [this](avm::ScriptObject *container, uint32_t, uintptr_t *) { kill_asset_timelines(container); });
+    return true;
+}
+
+// Runs before StandartViewContainer.dispose() (a 2D map asset leaves): kill the timelines of its
+// FactoryTweens, as FactoryTween.reset() does. dispose() kills only the tweens of the views and
+// drops its FactoryTweens; their timelines (repeat -1 for looping animations) stay in the root
+// timeline, played every frame, for good.
+void LeakCleaner::kill_asset_timelines(avm::ScriptObject *container)
+{
+    if (!active(TWEENS) || !ours(container) || !is_class(container, "StandartViewContainer"))
+        return;
+    size_t killed = 0;
+    for (avm::ScriptObject *tween : vector_objects(as_object(read_slot(container, "_tweens"))))
+    {
+        if (!ours(tween) || !is_class(tween, "FactoryTween"))
+            continue;
+        avm::ScriptObject *timeline = as_object(read_slot(tween, "_timeline"));
+        if (!timeline || !ours(timeline) || !is_class(timeline, "TimelineMax") || read_slot(timeline, "gc") == avm::TRUE)
+            continue; // none, or already killed
+        const uint32_t kill = method_of(timeline, "kill");
+        if (!kill)
+            break;
+        timeline->call(kill);   // TweenCore.kill(): setEnabled(false), out of its parent timeline
+        if (!installed())
+            return;
+        killed++;
+    }
+    count(TWEENS, killed);
 }
 
 void LeakCleaner::unlink_retired_tweens()

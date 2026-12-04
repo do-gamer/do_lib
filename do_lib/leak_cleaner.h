@@ -277,8 +277,15 @@ private:
     // is left. Right before TweenLite.collectRetiredTweens (after the frame's rendering, the only
     // time GreenSock walks old links) clear the links of the finished tweens in masterList and of
     // the finished tweens they lead to.
+    // And in 2D: StandartViewContainer.dispose() (a map asset leaves) kills the tweens of its views
+    // but not the timelines its FactoryTweens built around them. A looping one (repeat -1) stays in
+    // the root timeline for good, with its nested timelines: ~30 an hour on BL maps. Kill them
+    // first, as FactoryTween.reset() does.
     bool resolve_tweens();
+    bool hook_retired_tweens(const char **why);
+    bool hook_asset_timelines(const char **why);
     void unlink_retired_tweens();
+    void kill_asset_timelines(avm::ScriptObject *container);
     avm::ScriptObject *m_tween_lite = nullptr;    // TweenLite$ (class object: the statics)
 
     // ships (views): away3d (bundled with the game) PrefabView3D.playAnimation() listens for
