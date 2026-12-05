@@ -168,6 +168,64 @@ Logs are written to `logs/<start time>_TanosApi.log` (bot client, browser and fl
 process share one file). Set `TANOS_DEBUG=1` in the bot's environment to also log flash
 hook activity (JIT verifications, GC chunk frees).
 
+do_lib works around memory leaks of the game client (`do_lib/leak_cleaner.cpp`), on the
+game thread, using the game's own methods. At start it logs the parts it runs
+(`[cleaner] ready: ships, markers, ...`), then once a minute one line with what each part
+released in that minute and the GC heap in use:
+
+```
+[cleaner] ships:101, particles:5, renders:262, tooltips:1, logs:1, tweens:4225 (GC heap 536 MB)
+```
+
+With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
+
+```
+[cleaner: tweens] unlinked 4225 finished tweens (274346 in total)
+[cleaner: markers] disposed 1 out of range markers, empty marker containers, heat seeking rocket markers (29 in total)
+[cleaner] GC heap used 536 MB
+```
+
+| Part | Leak |
+|---|---|
+| `ships` | dead ships kept alive by their HUD's lock listener; ship 3D views stay registered on shared animation nodes; the HUD view of an ended warning (low HP, radiation) is never taken off the HUD, keeping its effect alive; 2D client: every entity hit near the hero stays a key of the damage clip counts, and every 2D ship view keeps its hover setting listener (and its ship); at max 3D effects quality every scatter laser effect keeps its settings listener, and with it its ship's 3D view |
+| `markers` | out of range markers are never disposed (2D client: their views, on the hero's position signal); an out of range effect that hit the marker limit leaves its empty marker container on the map for good; heat seeking rocket markers are never disposed |
+| `particles` | particle effect clones are never disposed: repair robots' sparks; a ship's engine and speed buff effects when its view goes (they stay on the shared particle geometry for the whole session); the lock marker clones cached per lock type, dropped on map change |
+| `cannons` | cannon shot effects stay registered on the attacking ship and the effect views |
+| `meshes` | pooled rocket meshes are never disposed when the game clears its pools (map change), and the cached laser, rocket and marker meshes are dropped on map change without being disposed; every map makes two unused debug axes meshes that stay on away3d's default material (the 2D client keeps all of them) |
+| `models` | disposed 3D models and textures stay referenced by their loader's use counter |
+| `materials` | material managers never dispose their prototype material |
+| `lights` | disposed materials stay registered on the shared light picker (x-ray materials, outline passes), and so do the passes of shader methods removed from a material (effect outlines); a particle template the cache drops at a map reset (every revive) stays on the particle light picker with its meshes and geometries |
+| `zones` | poison/radiation zone tiles and their materials are never disposed |
+| `renders` | render list entries past the last frame keep removed 3D objects alive |
+| `tooltips` | tooltips of discarded action bar elements, help texts of discarded video windows |
+| `countdowns` | countdowns of dropped assembly recipes and boosters keep running (and alive); a countdown (server events, news) that changes its step leaves its old interval running; a removed timer icon (battle station, crate, plague) keeps counting and keeps its HUD and entity |
+| `lists` | UI components renamed after they registered (list items) stay in the UI registry under their old name |
+| `news` | every command center news reload adds a duplicate of every news to the per-event lists |
+| `features` | every map change and revive adds one more space search listener of the features menu (its red dot) and never removes the old ones: each change of the space search data runs all of them |
+| `logs` | the gate builder's log keeps a line (clip, text, tooltip) for every spin result; every map change registers a new log window mediator, and the ignored duplicate keeps its listeners on the log window |
+| `tweens` | finished GreenSock tweens keep their old list links (chains of dead ships); a 2D map asset that leaves kills the tweens of its views but not their looping timelines, which stay on the root timeline for good |
+| `downloads` | the game never resets a file's download try counter, so after a few downloads of a model (again after map changes) one failed download is final and the ship stays a 2D placeholder; every lazy loader whose download succeeded stays in the asset proxy's loader list; every downloaded 3D model stays, already disposed, in the list of downloads to unload at the next map change (about 700 an hour on one map) |
+| `sounds` | with sound effects on, the sound channel of every shot of the hero's lasers and rockets stays in the game's list of playing sounds until the next map change |
+
+`tooltips`, `lists`, `sounds`, the dead ships of `ships`, the 2D views of `markers` and the debug
+axes of `meshes` run every 15 s, the others hook the game method where the leak starts. If a game
+update changes the classes a part relies on, it logs `[cleaner: <part>] disabled: <reason>` and
+stays off; a part that cleans several things logs
+`[cleaner: <part>] not cleaned: <what> (<reason>)` for the one it can't and cleans the rest.
+
+The game classes and members the cleaner uses are found by name, or on a client without the
+names (obfuscated) by structure: a fingerprint of each class that renaming doesn't change
+(`do_lib/game_layout.cpp`, table `SPECS` in `do_lib/leak_cleaner.cpp`). Each start checks the
+table against the client:
+
+```
+[cleaner] layout: 223 of 223 found by name, the structure table finds 223 of them (15218 classes, 30 ms)
+```
+
+When a client update changes those classes, the line names them: start once with
+`TANOS_DEBUG=1` and paste the table it logs into `SPECS`. `TANOS_LAYOUT_BY_STRUCTURE=1` ignores
+the names (tests the structure lookup).
+
 Leftover shared memory segments from older versions (killed flash processes) can be
 listed with `ipcs -m` (1024 byte segments with `nattch 0`) and removed with `ipcrm -m <id>`.
 

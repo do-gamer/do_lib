@@ -1,4 +1,5 @@
 // Executes flash IPC requests (see tools/flash_ipc.h) on the game thread.
+#include <atomic>
 #include <cstring>
 #include <memory>
 
@@ -60,14 +61,29 @@ ResultCode Darkorbit::handle_ipc_message(Message &msg)
             }
 
             auto cancelled = std::make_shared<std::atomic<bool>>(false);
-            auto res = darkorbit.call_sync([call] () mutable
+            auto gone = std::make_shared<std::atomic<bool>>(false);
+            auto res = darkorbit.call_sync([this, call, gone] () mutable -> uintptr_t
             {
                 auto *object = reinterpret_cast<avm::ScriptObject *>(call.object);
+                if (!callable_method(object, call.index))
+                {
+                    gone->store(true);   // freed since the bot read it (or never an object)
+                    return 0;
+                }
                 return object->call_method(call.index, call.argc, call.argv);
             }, cancelled);
 
             uintptr_t value = 0;
             ResultCode status = wait_call(res, cancelled, &value);
+            if (status == ResultCode::OK && gone->load())
+            {
+                static std::atomic<uint32_t> skipped { 0 };
+                const uint32_t n = ++skipped;
+                if (n <= 5 || n % 100 == 0)
+                    utils::log("[Darkorbit::handle_ipc_message] call skipped: no live object at 0x{x} (method {}, {} skipped)\n",
+                               call.object, call.index, n);
+                status = ResultCode::BAD_REQUEST;
+            }
 
             msg.result = {};
             msg.result.error = status != ResultCode::OK;
