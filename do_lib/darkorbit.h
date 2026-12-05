@@ -197,6 +197,8 @@ public:
     }
 
     int check_method_signature(avm::ScriptObject *obj, int methodIdx, bool methodName, const std::string &signature);
+    // The method at index of a live object of this game, nullptr if there is none (see darkorbit.cpp)
+    avm::MethodEnv *callable_method(avm::ScriptObject *obj, int64_t index) const;
 
     std::string get_method_signature(avm::MethodInfo *mi, bool method_name);
 
