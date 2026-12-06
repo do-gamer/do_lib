@@ -37,18 +37,16 @@ uintptr_t hook_proxy(avm::MethodEnv *env, uint32_t argc, uintptr_t *argv)
     // Restore invokers
     hook.restore();
 
-    hook.handler(env, argc, argv);
+    if (hook.handler)
+        hook.handler(env, argc, argv);
 
-    // Call original
-    uintptr_t r = 0;
+    // Call original, unless the hook skips it (void methods only: the call returns undefined)
+    uintptr_t r = 4;   // undefinedAtom
     Atom this_object = argv[0];
-    if (!(this_object & 7))
+    if (!hook.skip || !hook.skip(env, argc, argv))
     {
-        r = env->method_info->method_proc(env, argc, argv);
-    }
-    else
-    {
-        r = env->method_info->invoker(env, argc, argv);
+        r = !(this_object & 7) ? env->method_info->method_proc(env, argc, argv)
+                               : env->method_info->invoker(env, argc, argv);
     }
 
     if (!hook.removed)
@@ -78,7 +76,7 @@ void Darkorbit::leave_proxy()
     }
 }
 
-void Darkorbit::hook_flash_function(avm::MethodEnv *method, MyInvoke_t handler)
+void Darkorbit::hook_flash_function(avm::MethodEnv *method, MyInvoke_t handler, MySkip_t skip)
 {
     FlashHook hook;
 
@@ -92,6 +90,7 @@ void Darkorbit::hook_flash_function(avm::MethodEnv *method, MyInvoke_t handler)
     hook.infoproc = method->method_info->method_proc;
     hook.invoker = method->method_info->invoker;
     hook.handler = std::move(handler);
+    hook.skip = std::move(skip);
     hook.method = method;
 
     m_hooks[method->method_info->id] = std::move(hook);

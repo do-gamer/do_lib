@@ -27,7 +27,7 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "lists",     "cleared",  "stale UI registry entries (renamed components of discarded windows)" },
     { "news",      "rebuilt",  "command center news lists (dropped the duplicates)" },
     { "features",  "removed",  "duplicate space search listeners of the features menu (one per revive)" },
-    { "logs",      "released", "old gate builder log lines, duplicate log window mediators (their window listeners)" },
+    { "logs",      "released", "old gate builder log lines, duplicate log window mediators (their window listeners), skipped Kronos text updates" },
     { "tweens",    "unlinked", "finished tweens, looping timelines of disposed 2D map assets" },
     { "downloads", "cleared",  "download try counters and lazy loader entries after successful downloads, disposed downloads in the unload list" },
     { "sounds",    "released", "finished sound channels from the game's list of playing sounds" },
@@ -264,6 +264,11 @@ static const GameLayout::Spec SPECS[] = {
     { "LogView", "_cleanedOutput", GameLayout::FIELD, false, 0x182e7415773ca1b4, 5 },
     { "MovieClipUtils", nullptr, GameLayout::CLASS, true, 0xe819c07fca3aef92, 0 },
     { "MovieClipUtils", "removeDisplayObject", GameLayout::METHOD, true, 0xe819c07fca3aef92, 6 },
+    { "KronosGateProgressionView", nullptr, GameLayout::CLASS, false, 0xf0adb54517e94ca9, 0 },
+    { "KronosGateProgressionView", "updateTextFieldsContent", GameLayout::METHOD, false, 0xf0adb54517e94ca9, 2 },
+    { "ComponentView", "model", GameLayout::FIELD, false, 0x03a7dc8824476033, 0 },
+    { "GalaxyGateBuilderModel", nullptr, GameLayout::CLASS, false, 0x72624733fd00e4af, 0 },
+    { "GalaxyGateBuilderModel", "displayedGateID", GameLayout::FIELD, false, 0x72624733fd00e4af, 5 },
     { "UIInstanceRepository", nullptr, GameLayout::CLASS, false, 0xe5c5c88cfa22bac0, 0 },
     { "UIInstanceRepository", "repositoryInstances", GameLayout::FIELD, true, 0x9a1265e85c3efee3, 0 },
     { "UIInstanceRepository", "_instances", GameLayout::FIELD, false, 0xe5c5c88cfa22bac0, 0 },
@@ -588,6 +593,23 @@ void LeakCleaner::hook_before(avm::MethodEnv *env, HookFn fn)
     {
         fn(this_object(argv), argc, argv);
     });
+}
+
+bool LeakCleaner::hook_skip_if(avm::MethodEnv *env, SkipFn fn, const char **why)
+{
+    // a skipped call returns undefined: only for methods whose callers expect nothing back
+    avm::MethodSignature *sig = env->method_info ? flash_stuff::get_method_signature(env->method_info) : nullptr;
+    avm::Traits *ret = sig ? sig->_returnTraits : nullptr;
+    if (!ret || ret->builtinType != avm::BUILTIN_void)
+    {
+        *why = "method doesn't return void";
+        return false;
+    }
+    m_game.hook_flash_function(env, nullptr, [fn = std::move(fn)](avm::MethodEnv *, uint32_t argc, uintptr_t *argv)
+    {
+        return fn(this_object(argv), argc, argv);
+    });
+    return true;
 }
 
 bool LeakCleaner::hook_classes(Part part, std::initializer_list<std::pair<const char *, const char *>> class_methods,
@@ -2727,7 +2749,7 @@ void LeakCleaner::dispose_cached_clips(avm::ScriptObject *helper_class)
 
 // ---- logs ----
 
-// The gate builder's log and the log window's mediators: either one is cleaned without the other
+// The gate builder's log, the log window's mediators and the Kronos text: each one is cleaned without the others
 bool LeakCleaner::resolve_logs()
 {
     const char *why = nullptr;
@@ -2737,7 +2759,50 @@ bool LeakCleaner::resolve_logs()
     const bool mediators = hook_log_mediators(&why);
     if (!mediators)
         utils::log("[cleaner: logs] not cleaned: log window mediators ({})\n", why);
-    return builder || mediators ? ready(LOGS) : disable(LOGS, "neither LogView nor LogWindowMediator found");
+    const bool kronos = hook_kronos_text(&why);
+    if (!kronos)
+        utils::log("[cleaner: logs] not cleaned: Kronos text ({})\n", why);
+    return builder || mediators || kronos ? ready(LOGS)
+                                          : disable(LOGS, "none of LogView, LogWindowMediator, KronosGateProgressionView found");
+}
+
+bool LeakCleaner::hook_kronos_text(const char **why)
+{
+    avm::VTable *ivtable = instance_vtable("KronosGateProgressionView", why);
+    if (!ivtable)
+        return false;
+    avm::VTable *model = instance_vtable("GalaxyGateBuilderModel", why);
+    if (!model)
+        return false;
+    if (!m_layout.member(ivtable->traits, "model", GameLayout::FIELD)
+        || !m_layout.member(model->traits, "displayedGateID", GameLayout::FIELD))
+    {
+        *why = "fields not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(ivtable, "updateTextFieldsContent", why);   // private
+    if (!env)
+        return false;
+    return hook_skip_if(env, [this](avm::ScriptObject *view, uint32_t, uintptr_t *) { return kronos_view_hidden(view); },
+                        why);
+}
+
+// Runs before KronosGateProgressionView.updateTextFieldsContent(): true (the call is skipped) while the
+// gate builder shows another gate. Kronos is gate 12: GalaxyGateBuilderModel.setGate(12) sets
+// displayedGateID, then the Kronos mode, whose event makes the view fill its fields and fade in.
+bool LeakCleaner::kronos_view_hidden(avm::ScriptObject *view)
+{
+    static constexpr int32_t KRONOS_GATE = 12;
+    if (!active(LOGS) || !ours(view))
+        return false;
+    avm::ScriptObject *model = as_object(read_slot(view, "model"));
+    if (!model || !ours(model) || !is_class(model, "GalaxyGateBuilderModel"))
+        return false;
+    const Atom gate = read_slot(model, "displayedGateID");
+    if ((gate & 7) != 6 || gate == int_atom(KRONOS_GATE))   // an int atom (kIntptrType)
+        return false;
+    count(LOGS, 1);
+    return true;
 }
 
 bool LeakCleaner::hook_builder_log(const char **why)

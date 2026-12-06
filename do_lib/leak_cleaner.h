@@ -83,6 +83,10 @@ private:
     avm::VTable *instance_vtable(const char *class_name, const char **why);
     // run fn(this) right before every call of env (the original runs afterwards)
     void hook_before(avm::MethodEnv *env, HookFn fn);
+    using SkipFn = std::function<bool(avm::ScriptObject *self, uint32_t argc, uintptr_t *argv)>;
+    // a method that returns void: when fn(this) returns true, the game's own call is skipped.
+    // False (not hooked) and *why for a method that returns something
+    bool hook_skip_if(avm::MethodEnv *env, SkipFn fn, const char **why);
     // hook_before() a method of each class (whose instances declare these fields): the classes not
     // as expected are logged and left out, the part is disabled if none is left (optional: one
     // half of a part, only logged; the caller sets the part ready or disabled)
@@ -558,6 +562,16 @@ private:
         avm::ScriptObject *clip_utils = nullptr;  // MovieClipUtils (class object: statics)
         uint32_t remove_index = 0;                // vtable index of MovieClipUtils.removeDisplayObject
     } m_builder;
+
+    // logs (Kronos text): the gate builder's Kronos view sets the htmlText of its three text fields on every
+    // gate progress (each part a spin adds), also while another gate is shown and the view is
+    // faded out. Each time, Flash keeps the first two wrapped lines of the Kronos info text in
+    // its own memory (outside the GC heap), never freed: about 400 lines for each spin batch,
+    // 2 MB a build. KronosGateProgressionView.updateTextFieldsContent() is skipped while the builder
+    // shows another gate (GalaxyGateBuilderModel.displayedGateID isn't Kronos'); the Kronos view
+    // fills its fields when it is shown (the model sets the gate first).
+    bool hook_kronos_text(const char **why);
+    bool kronos_view_hidden(avm::ScriptObject *view);
 
     Darkorbit &m_game;
 };

@@ -82,6 +82,8 @@ class Darkorbit : public Singleton<Darkorbit>
 public:
 
     typedef std::function<void(avm::MethodEnv *, uint32_t , uintptr_t *)> MyInvoke_t;
+    // Runs after the handler: true skips the original (the call returns undefined; for void methods)
+    typedef std::function<bool(avm::MethodEnv *, uint32_t , uintptr_t *)> MySkip_t;
 
     struct FlashHook
     {
@@ -93,6 +95,7 @@ public:
         avm::MethodInfo *method_info = nullptr;
 
         MyInvoke_t handler;
+        MySkip_t skip;
 
         // set by uninstall(); hook_proxy must not reinstall a removed hook
         bool removed = false;
@@ -168,7 +171,7 @@ public:
 
     bool send_notification(const std::string &name, const std::vector<Atom> &args);
 
-    void hook_flash_function(avm::MethodEnv *method, MyInvoke_t handler);
+    void hook_flash_function(avm::MethodEnv *method, MyInvoke_t handler, MySkip_t skip = nullptr);
 
     void hook_flash_function(avm::MethodInfo *method_info, MyInvoke_t handler);
 
