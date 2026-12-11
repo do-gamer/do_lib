@@ -321,11 +321,18 @@ private:
     // but not the timelines its FactoryTweens built around them. A looping one (repeat -1) stays in
     // the root timeline for good, with its nested timelines: ~30 an hour on BL maps. Kill them
     // first, as FactoryTween.reset() does.
+    // And map background elements (UberBackgroundElement2D: planets, event objects such as the
+    // winter ice asteroids, also in the 3D client's background) never dispose the view they load:
+    // unloadView() only takes it off the screen, so at every map reload (a map change or a revive)
+    // each animated one leaves its looping timelines on the root timeline, with their Starling views
+    // (12 per reload on winter maps, played every frame). Optional: before unloadView(), dispose it.
     bool resolve_tweens();
     bool hook_retired_tweens(const char **why);
     bool hook_asset_timelines(const char **why);
+    bool hook_background_views(const char **why);
     void unlink_retired_tweens();
     void kill_asset_timelines(avm::ScriptObject *container);
+    void dispose_background_view(avm::ScriptObject *element);
     avm::ScriptObject *m_tween_lite = nullptr;    // TweenLite$ (class object: the statics)
 
     // ships (views): away3d (bundled with the game) PrefabView3D.playAnimation() listens for

@@ -28,7 +28,7 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "news",      "rebuilt",  "command center news lists (dropped the duplicates)" },
     { "features",  "removed",  "duplicate space search listeners of the features menu (one per revive)" },
     { "logs",      "released", "old gate builder log lines, duplicate log window mediators (their window listeners), skipped Kronos text updates" },
-    { "tweens",    "unlinked", "finished tweens, looping timelines of disposed 2D map assets" },
+    { "tweens",    "unlinked", "finished tweens, looping timelines of disposed 2D map assets and map background views" },
     { "downloads", "cleared",  "download try counters and lazy loader entries after successful downloads, disposed downloads in the unload list" },
     { "sounds",    "released", "finished sound channels from the game's list of playing sounds" },
 };
@@ -370,6 +370,9 @@ static const GameLayout::Spec SPECS[] = {
     { "StandartViewContainer", "_tweens", GameLayout::FIELD, false, 0x6dda40b3ef533157, 6 },
     { "FactoryTween", nullptr, GameLayout::CLASS, false, 0x8e8c19b1242fd526, 0 },
     { "FactoryTween", "_timeline", GameLayout::FIELD, false, 0x8e8c19b1242fd526, 0 },
+    { "UberBackgroundElement2D", nullptr, GameLayout::CLASS, false, 0x426c534a94c9c2ad, 0 },
+    { "UberBackgroundElement2D", "unloadView", GameLayout::METHOD, false, 0x426c534a94c9c2ad, 3 },
+    { "UberBackgroundElement2D", "_descriptor", GameLayout::FIELD, false, 0x426c534a94c9c2ad, 8 },
     { "ScatterLaserEffect3D", nullptr, GameLayout::CLASS, false, 0xa41681c63842b047, 0 },
     { "ScatterLaserEffect3D", "disposeView", GameLayout::METHOD, false, 0xa41681c63842b047, 4 },
     { "ScatterLaserEffect3D", "handleQualityChanged", GameLayout::METHOD, false, 0xa41681c63842b047, 0 },
@@ -1260,6 +1263,8 @@ bool LeakCleaner::resolve_tweens()
     const bool assets = hook_asset_timelines(&why);
     if (!assets)
         utils::log("[cleaner: tweens] not cleaned: map asset timelines ({})\n", why);
+    else if (!hook_background_views(&why))   // disposes views: their timelines go by the hook above
+        utils::log("[cleaner: tweens] not cleaned: map background views ({})\n", why);
     return retired || assets ? ready(TWEENS)
                              : disable(TWEENS, "neither TweenLite.collectRetiredTweens nor StandartViewContainer.dispose found");
 }
@@ -1297,6 +1302,42 @@ bool LeakCleaner::hook_asset_timelines(const char **why)
         return false;
     hook_before(env, [this](avm::ScriptObject *container, uint32_t, uintptr_t *) { kill_asset_timelines(container); });
     return true;
+}
+
+bool LeakCleaner::hook_background_views(const char **why)
+{
+    avm::VTable *element = instance_vtable("UberBackgroundElement2D", why);
+    if (!element)
+        return false;
+    if (!m_layout.member(element->traits, "_descriptor", GameLayout::FIELD))
+    {
+        *why = "UberBackgroundElement2D._descriptor not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(element, "unloadView", why);
+    if (!env)
+        return false;
+    hook_before(env, [this](avm::ScriptObject *element, uint32_t, uintptr_t *) { dispose_background_view(element); });
+    return true;
+}
+
+// Runs before UberBackgroundElement2D.unloadView() (the element is disposed: its map asset left or
+// the map reloaded, at a map change or a revive; or background quality turned it off): dispose the
+// view it loaded, which unloadView() only takes off the screen. Its StandartViewContainer.dispose()
+// kills the view tweens, and the hook above its looping timelines. A later loadView() asks for a
+// new view.
+void LeakCleaner::dispose_background_view(avm::ScriptObject *element)
+{
+    if (!active(TWEENS) || !ours(element) || !is_class(element, "UberBackgroundElement2D"))
+        return;
+    avm::ScriptObject *container = as_object(read_slot(element, "_descriptor"));
+    if (!container || !ours(container) || !is_class(container, "StandartViewContainer"))
+        return;
+    const uint32_t dispose = method_of(container, "dispose");
+    if (!dispose)
+        return;
+    write_slot(element, "_descriptor", NULL_ATOM);   // first: disposed once, also if unloadView() runs again
+    container->call(dispose);
 }
 
 // Runs before StandartViewContainer.dispose() (a 2D map asset leaves): kill the timelines of its
