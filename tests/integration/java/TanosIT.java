@@ -411,7 +411,6 @@ public class TanosIT {
 
         // --- launch ---
         tanos.setData(url, "dosid=integrationtest", "", "");
-        long t0 = System.nanoTime();
         Thread api = new Thread(tanos::createWindow, "API thread");
         api.setDaemon(true);
         api.start();
@@ -454,8 +453,7 @@ public class TanosIT {
 
             int n = 200_000;
             long r0 = System.nanoTime();
-            long sum = 0;
-            for (int i = 0; i < n; i++) sum += tanos.readInt(found[0] + (i & 7));
+            for (int i = 0; i < n; i++) tanos.readInt(found[0] + (i & 7));
             result("read_int_ns", String.format("%.0f", (System.nanoTime() - r0) / (double) n));
         }
         check(tanos.readLong(0x10) == 0, "reading an invalid address returns 0");
