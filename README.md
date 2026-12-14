@@ -235,12 +235,16 @@ listed with `ipcs -m` (1024 byte segments with `nattch 0`) and removed with `ipc
 
 ## DarkBot build requirements
 
-Your DarkBot base must be:
+Your DarkBot needs one PR: <https://github.com/darkbot-reloaded/DarkBot/pull/493>
+(Tanos API v15). It contains the earlier PRs #448, #449 and #453. Use either:
 
-- Latest changes from: <https://github.com/darkbot-reloaded/DarkBot>
-- Including PR: <https://github.com/darkbot-reloaded/DarkBot/pull/449>
-- Including PR: <https://github.com/darkbot-reloaded/DarkBot/pull/448>
-- Including PR: <https://github.com/darkbot-reloaded/DarkBot/pull/453>
+- the latest <https://github.com/darkbot-reloaded/DarkBot> with PR #493 merged, or
+- simply the `dev` branch of <https://github.com/do-gamer/DarkBot/tree/dev>, which already
+  has it merged (and the Linux UI scaling fix, [PR #472](https://github.com/darkbot-reloaded/DarkBot/pull/472)):
+
+```bash
+git clone -b dev https://github.com/do-gamer/DarkBot.git
+```
 
 After building, copy these files into your DarkBot `lib` directory:
 
