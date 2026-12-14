@@ -1,9 +1,10 @@
-cmake_minimum_required(VERSION 3.10)
+# 3.12: object libraries (do_lib) linked with target_link_libraries
+cmake_minimum_required(VERSION 3.12)
 
 project (DarkTanos)
 
 # build.sh -b sets the browser's version (browser/package.json, package-lock.json) to 1.0.<API_VERSION>
-set(API_VERSION 14)
+set(API_VERSION 15)
 
 set(CMAKE_CXX_STANDARD 17)
 # Default to an optimized build; previously this unconditionally forced Debug (-O0),

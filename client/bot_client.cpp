@@ -28,6 +28,7 @@
 #include "utils.h"
 #include "proc_util.h"
 #include "sock_ipc.h"
+#include "browser_download.h"
 
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
@@ -48,10 +49,13 @@ using flash_ipc::MessageType;
 namespace
 {
     constexpr const char *BROWSER_PATH = "lib/darkbot_browser_linux.AppImage";
-    constexpr const char *DO_LIB_PATH = "lib/libdo_lib.so";
+    // this library, preloaded into the browser too (do_lib's flash hooks)
+    constexpr const char *LIB_PATH = "lib/DarkTanos.so";
 
     // Don't relaunch a crashing browser more often than this.
     constexpr uint64_t RELAUNCH_BACKOFF_MS = 10'000;
+    // Check the browser file this often while it's missing or of another version (download).
+    constexpr uint64_t BROWSER_FILE_POLL_MS = 2'000;
     // Don't rescan /proc for the flash process more often than this.
     constexpr uint64_t FLASH_SCAN_INTERVAL_MS = 500;
     // Game thread not ticking for this long is reported as invalid, so the bot refreshes.
@@ -900,11 +904,13 @@ static bool compute_sha256(const std::string &file_path, std::string &out_hash)
     return true;
 }
 
+enum class HashCheck { MATCH, MISMATCH, ERROR };
+
 /**
- * Validates the file hash; the result is cached by (device, inode, size, mtime) so
+ * Checks the file hash; the result is cached by (device, inode, size, mtime) so
  * relaunches after crashes don't re-hash the ~80MB AppImage every time.
  */
-static bool validate_file_sha256(const std::string &file_path, const std::string &expected_hex)
+static HashCheck check_file_sha256(const std::string &file_path, const std::string &expected_hex)
 {
     struct Cached
     {
@@ -917,26 +923,26 @@ static bool validate_file_sha256(const std::string &file_path, const std::string
     static Cached cached;
 
     if (expected_hex.empty())
-        return false;
+        return HashCheck::ERROR;
 
     struct stat st {};
     if (stat(file_path.c_str(), &st) != 0)
-        return false;
+        return HashCheck::ERROR;
 
     // cached either way: a bad file isn't re-hashed on every relaunch attempt (tick thread)
     if (cached.size == st.st_size && cached.dev == st.st_dev && cached.ino == st.st_ino
         && cached.mtime.tv_sec == st.st_mtim.tv_sec && cached.mtime.tv_nsec == st.st_mtim.tv_nsec)
-        return cached.valid;
+        return cached.valid ? HashCheck::MATCH : HashCheck::MISMATCH;
 
     std::string actual_hash;
     if (!compute_sha256(file_path, actual_hash))
-        return false; // transient (e.g. popen failed), retry next time
+        return HashCheck::ERROR; // transient (e.g. popen failed), retry next time
 
     std::string normalized_expected = expected_hex;
     std::transform(normalized_expected.begin(), normalized_expected.end(), normalized_expected.begin(), [](unsigned char c) { return std::tolower(c); });
 
     cached = Cached { st.st_dev, st.st_ino, st.st_size, st.st_mtim, actual_hash == normalized_expected };
-    return cached.valid;
+    return cached.valid ? HashCheck::MATCH : HashCheck::MISMATCH;
 }
 
 /**
@@ -961,7 +967,79 @@ static std::string absolute_path(const char *path)
     char resolved[PATH_MAX];
     if (realpath(path, resolved))
         return resolved;
+    // doesn't exist (yet): relative to the working directory
+    if (path[0] != '/' && getcwd(resolved, sizeof(resolved)))
+        return std::string(resolved) + "/" + path;
     return path;
+}
+
+/**
+ * Path of this library to preload into the browser, where its do_lib part hooks flash: the
+ * file the JVM loaded, so the bot and the browser always run the same build.
+ */
+static std::string preload_path()
+{
+    Dl_info info {};
+    std::string self = dladdr(reinterpret_cast<void *>(&preload_path), &info) && info.dli_fname
+        ? absolute_path(info.dli_fname) : absolute_path(LIB_PATH);
+
+    // ld.so splits LD_PRELOAD on spaces and colons without any escaping: an install path like
+    // "/home/u/My Bots/..." would silently not load it. The browser inherits our working
+    // directory, so a path relative to it works there.
+    if (self.find_first_of(" :") == std::string::npos)
+        return self;
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof(cwd)))
+    {
+        std::string prefix = std::string(cwd) + "/";
+        if (self.compare(0, prefix.size(), prefix) == 0 && self.find_first_of(" :", prefix.size()) == std::string::npos)
+            return self.substr(prefix.size());
+    }
+    return LIB_PATH;
+}
+
+/**
+ * Checks that lib/darkbot_browser_linux.AppImage is the browser of this build (its SHA256 is
+ * built in). If it's missing or of another version, the download window opens
+ * (browser_download.h), and maybe_relaunch_browser() checks the file every
+ * BROWSER_FILE_POLL_MS until it's there: downloaded, or copied by the user.
+ */
+bool BotClient::browser_file_ready()
+{
+    static const std::string expected_sha256 = BROWSER_APPIMAGE_SHA256;
+    static RateLimit hash_error_log(60'000);
+
+    BrowserFile state = BrowserFile::MISSING;
+    if (access(BROWSER_PATH, F_OK) == 0)
+    {
+        HashCheck check = check_file_sha256(BROWSER_PATH, expected_sha256);
+        if (check == HashCheck::ERROR)
+        {
+            if (hash_error_log.Allow())
+                utils::log("[Browser] can't compute the SHA256 of {} (sha256sum), trying again\n", BROWSER_PATH);
+            return false;
+        }
+        state = check == HashCheck::MATCH ? BrowserFile::READY : BrowserFile::WRONG_VERSION;
+    }
+
+    if (state != m_browser_file)
+    {
+        if (state == BrowserFile::MISSING)
+            utils::log("[Browser] {} not found (the browser of v{})\n", BROWSER_PATH, API_VERSION);
+        else if (state == BrowserFile::WRONG_VERSION)
+            utils::log("[Browser] {} is not the browser of v{} (SHA256 {} expected)\n", BROWSER_PATH, API_VERSION, expected_sha256);
+        else if (m_browser_file != BrowserFile::UNKNOWN)
+            utils::log("[Browser] {} is the browser of v{} now\n", BROWSER_PATH, API_VERSION);
+        m_browser_file = state;
+    }
+
+    if (state == BrowserFile::READY)
+    {
+        browser_download::FileReady();
+        return true;
+    }
+    browser_download::Request(absolute_path(BROWSER_PATH), state == BrowserFile::MISSING);
+    return false;
 }
 
 void BotClient::LaunchBrowser()
@@ -975,22 +1053,13 @@ void BotClient::LaunchBrowser()
     }
 
     const char *fpath = BROWSER_PATH;
-    static const std::string expected_sha256 = BROWSER_APPIMAGE_SHA256;
 
     m_want_browser = true; // keep it running from now on (retried by IsValid on failures)
     m_last_launch_ms = now_ms();
 
-    /* ensure the browser binary exists and is executable before attempting to fork/exec */
-    if (access(fpath, F_OK) != 0)
-    {
-        utils::log("[LaunchBrowser] browser binary not found: {}\n", fpath);
+    /* ensure the browser binary is the right one and executable before attempting to fork/exec */
+    if (!browser_file_ready())
         return;
-    }
-    if (!validate_file_sha256(fpath, expected_sha256))
-    {
-        utils::log("[LaunchBrowser] browser binary SHA256 validation failed: {}\n", fpath);
-        return;
-    }
     if (access(fpath, X_OK) != 0)
     {
         mode_t mode = S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH;
@@ -1032,13 +1101,8 @@ void BotClient::LaunchBrowser()
     };
 
     std::vector<std::string> env;
-    // ld.so splits LD_PRELOAD on spaces and colons without any escaping: an install path
-    // like "/home/u/My Bots/..." would silently not load do_lib. The browser inherits our
-    // working directory, so the relative path works there.
-    std::string do_lib = absolute_path(DO_LIB_PATH);
-    if (do_lib.find_first_of(" :") != std::string::npos)
-        do_lib = DO_LIB_PATH;
-    std::string preload = "LD_PRELOAD=" + do_lib;
+    static const std::string self = preload_path();
+    std::string preload = "LD_PRELOAD=" + self;
     for (int i = 0; environ[i]; i++)
     {
         std::string_view entry(environ[i]);
@@ -1504,7 +1568,21 @@ void BotClient::reset()
  */
 bool BotClient::maybe_relaunch_browser()
 {
-    if (!m_want_browser || now_ms() - m_last_launch_ms < RELAUNCH_BACKOFF_MS)
+    if (!m_want_browser)
+        return false;
+
+    // Waiting for the browser file (download, or a copy by the user): the browser was stopped
+    // already, check the file more often and start the browser as soon as it's there (a stat()
+    // as long as the file doesn't change).
+    if (m_browser_file != BrowserFile::READY)
+    {
+        if (now_ms() - m_last_launch_ms < BROWSER_FILE_POLL_MS)
+            return false;
+        LaunchBrowser();
+        return true;
+    }
+
+    if (now_ms() - m_last_launch_ms < RELAUNCH_BACKOFF_MS)
         return false;
     restart_browser("browser process not running");
     return true;

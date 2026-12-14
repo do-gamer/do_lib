@@ -3,7 +3,7 @@
 #
 #   tests/integration/run.sh [LIB_DIR] [fuse|nofuse]
 #
-# LIB_DIR must contain DarkTanos.so, libdo_lib.so and darkbot_browser_linux.AppImage
+# LIB_DIR must contain DarkTanos.so and darkbot_browser_linux.AppImage
 # (default: stage them from build/ and browser/dist/).
 set -euo pipefail
 
@@ -13,7 +13,7 @@ MODE="${2:-nofuse}"
 
 if [[ -z "$LIBDIR" ]]; then
     LIBDIR="$(mktemp -d /tmp/tanos_libs.XXXX)"
-    cp "$ROOT/build/client/DarkTanos.so" "$ROOT/build/do_lib/libdo_lib.so" \
+    cp "$ROOT/build/client/DarkTanos.so" \
        "$ROOT/browser/dist/darkbot_browser_linux.AppImage" "$LIBDIR/"
 fi
 LIBDIR="$(cd "$LIBDIR" && pwd)"

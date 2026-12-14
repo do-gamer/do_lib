@@ -18,14 +18,18 @@ DEST="../darkbot/lib"
 # Source directories for the files to copy
 BROWSER_APP_DIR="./browser/dist"
 CLIENT_LIB_DIR="./build/client"
-DO_LIB_DIR="./build/do_lib"
 
+# Copied next to the old file and renamed over it: a running bot keeps the file it loaded
+# (writing into DarkTanos.so while the bot's JVM runs it would crash the bot); the next
+# browser launch uses the new one, the bot's own part needs a bot restart.
 for src in \
     "$BROWSER_APP_DIR/darkbot_browser_linux.AppImage" \
-    "$CLIENT_LIB_DIR/DarkTanos.so" \
-    "$DO_LIB_DIR/libdo_lib.so"; do
+    "$CLIENT_LIB_DIR/DarkTanos.so"; do
     if [[ -f "$src" ]]; then
-        cp -v "$src" "$DEST/$(basename "$src")"
+        dest="$DEST/$(basename "$src")"
+        cp "$src" "$dest.new"
+        mv -f "$dest.new" "$dest"
+        echo "copied $src -> $dest"
     else
         echo "WARNING: source file not found: $src" >&2
     fi

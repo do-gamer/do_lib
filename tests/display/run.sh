@@ -5,8 +5,8 @@
 #
 #   tests/display/run.sh [LIB_DIR]   a test SWF that renders through Stage3D like the game,
 #                                    launched through the real bot path (JVM + DarkTanos.so +
-#                                    AppImage + do_lib). LIB_DIR holds DarkTanos.so,
-#                                    libdo_lib.so and darkbot_browser_linux.AppImage
+#                                    AppImage + do_lib). LIB_DIR holds DarkTanos.so
+#                                    and darkbot_browser_linux.AppImage
 #                                    (default: the current build, see ./build.sh -b)
 #   tests/display/run.sh --game      the game of the bot running right now (logged in), seen
 #                                    through do_lib's game-thread heartbeat; launches nothing
@@ -137,12 +137,12 @@ if [[ $MODE == swf ]]; then
     if [[ -z "$LIBDIR" ]]; then
         LIBDIR="$WORK/libs"
         mkdir -p "$LIBDIR"
-        cp "$ROOT/build/client/DarkTanos.so" "$ROOT/build/do_lib/libdo_lib.so" \
+        cp "$ROOT/build/client/DarkTanos.so" \
            "$ROOT/browser/dist/darkbot_browser_linux.AppImage" "$LIBDIR/" 2>/dev/null \
             || die "build artifacts missing, run ./build.sh -b first (or pass LIB_DIR)"
     fi
     LIBDIR="$(cd "$LIBDIR" && pwd)" || die "no such directory: $LIBDIR"
-    for f in DarkTanos.so libdo_lib.so darkbot_browser_linux.AppImage; do
+    for f in DarkTanos.so darkbot_browser_linux.AppImage; do
         [[ -f "$LIBDIR/$f" ]] || die "$LIBDIR/$f missing"
     done
     if ! command -v javac >/dev/null && [[ -x "$HOME/.sdkman/candidates/java/current/bin/javac" ]]; then
@@ -152,7 +152,7 @@ if [[ $MODE == swf ]]; then
 
     # same layout as the bot: the client starts lib/darkbot_browser_linux.AppImage from its cwd
     mkdir -p "$WORK/lib" "$WORK/classes"
-    cp "$LIBDIR/libdo_lib.so" "$LIBDIR/darkbot_browser_linux.AppImage" "$WORK/lib/"
+    cp "$LIBDIR/darkbot_browser_linux.AppImage" "$WORK/lib/"
     chmod +x "$WORK/lib/darkbot_browser_linux.AppImage"
     python3 "$IT/make_swf.py" "$WORK/test.swf" --stage3d >/dev/null || die "make_swf.py failed"
     javac -d "$WORK/classes" "$IT/java/eu/darkbot/api/DarkTanos.java" "$IT/java/TanosIT.java" || die "javac failed"

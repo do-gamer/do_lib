@@ -134,6 +134,9 @@ private:
     std::atomic<int> m_browser_pid { -1 }, m_flash_pid { -1 };
 
     uint64_t m_last_launch_ms = 0;
+    // lib/darkbot_browser_linux.AppImage at the last check (browser_file_ready)
+    enum class BrowserFile { UNKNOWN, READY, MISSING, WRONG_VERSION };
+    BrowserFile m_browser_file = BrowserFile::UNKNOWN;
     bool m_launched_with_fuse = false;
     bool m_want_browser = false; // createWindow was called: keep the browser running
     bool m_force_extract_and_run = false;
@@ -161,6 +164,7 @@ private:
     void reset();
 
     bool browser_alive();
+    bool browser_file_ready();
     void kill_browser(bool reap_async = true);
     void restart_browser(const char *reason);
     bool maybe_relaunch_browser();

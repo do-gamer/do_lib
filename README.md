@@ -7,8 +7,8 @@ Build all required artifacts with one command:
 ./build.sh -b -d
 ```
 
-`-d` builds the native libraries in Docker with an Ubuntu 20.04 toolchain so they run on
-all common distributions (see [Portability](#portability)). Without `-d` the libraries are
+`-d` builds the native library in Docker with an Ubuntu 20.04 toolchain so it runs on
+all common distributions (see [Portability](#portability)). Without `-d` the library is
 built with the host toolchain and may require a newer glibc than your users have; the build
 prints a warning in that case.
 
@@ -16,11 +16,17 @@ Expected output files:
 
 - `browser/dist/darkbot_browser_linux.AppImage`
 - `build/client/DarkTanos.so`
-- `build/do_lib/libdo_lib.so`
+
+`DarkTanos.so` is the one native library for both sides: the bot's JVM loads it (JNI), and
+the bot client preloads the same file into the browser (`LD_PRELOAD`), where its do_lib part
+(`do_lib/`, built into it) hooks flash. Only the JNI entry points and do_lib's `dlopen`
+interposer are exported (`client/exports.map`); the bot client is created in `JNI_OnLoad`,
+so nothing of it runs in the browser's processes.
 
 ## Prerequisites (Linux)
 
 - `cmake` and a C++ toolchain (`gcc/g++`, `make`)
+- a JDK 11+ (`jni.h`, and `javac` for the browser download window)
 - `strip` (usually from `binutils`)
 - `nvm` installed (`~/.nvm/nvm.sh` must exist)
 - Node.js version from `browser/.nvmrc` (the script runs `nvm use || nvm install`)
@@ -40,8 +46,8 @@ What this does:
 1. Builds browser AppImage in `browser/dist/` (`-b`)
 2. Configures/builds CMake project in `build/` (optimized `-O2`, LTO; in Docker with `-d`)
 3. Renames `build/client/libDarkTanos.so` to `build/client/DarkTanos.so`
-4. Strips symbols from `DarkTanos.so` and `libdo_lib.so`
-5. Reports the minimum glibc version the libraries need
+4. Strips symbols from `DarkTanos.so`
+5. Reports the minimum glibc version the library needs
 6. Runs `./copy.sh` automatically if that file exists and is executable
 
 Flags: `-c` clean build, `-b` build the browser, `-d` portable build in Docker,
@@ -60,15 +66,13 @@ Check artifacts exist:
 ```bash
 ls -lh \
   browser/dist/darkbot_browser_linux.AppImage \
-  build/client/DarkTanos.so \
-  build/do_lib/libdo_lib.so
+  build/client/DarkTanos.so
 ```
 
 Check library dependencies resolve:
 
 ```bash
 ldd build/client/DarkTanos.so
-ldd build/do_lib/libdo_lib.so
 ```
 
 Optional AppImage smoke check:
@@ -88,7 +92,7 @@ tests/run_tests.sh
 tests/integration/run.sh              # without FUSE (AppImage extract-and-run mode)
 tests/integration/run.sh "" fuse      # with FUSE
 
-# the built libraries load on Ubuntu 20.04-24.04, Mint 21-22, Debian 11-12, Fedora, Arch
+# the built library loads on Ubuntu 20.04-24.04, Mint 21-22, Debian 11-12, Fedora, Arch
 tests/distro/run.sh
 ```
 
@@ -153,7 +157,7 @@ Without vsync, frames are paced by Chromium alone: with the window visible the p
 
 ## Portability
 
-- Libraries built with `-d` need glibc 2.18+ and link libstdc++/libgcc statically; the only
+- The library built with `-d` needs glibc 2.18+ and links libstdc++/libgcc statically; the only
   runtime dependencies are `libX11` and `libXext` (present on any desktop).
 - The AppImage normally mounts itself with FUSE 2. Distributions that don't ship
   `libfuse.so.2` (Ubuntu 22.04+, Mint 21+, Fedora, ...) are detected and the browser runs in
@@ -234,26 +238,52 @@ listed with `ipcs -m` (1024 byte segments with `nattch 0`) and removed with `ipc
 Your DarkBot base must be:
 
 - Latest changes from: <https://github.com/darkbot-reloaded/DarkBot>
-- Including PR: <https://github.com/darkbot-reloaded/DarkBot/pull/449>
-- Including PR: <https://github.com/darkbot-reloaded/DarkBot/pull/448>
-- Including PR: <https://github.com/darkbot-reloaded/DarkBot/pull/453>
+- Including PR: <https://github.com/darkbot-reloaded/DarkBot/pull/493>
+
+Or simply use the `dev` branch from my fork with this PR already merged: <https://github.com/do-gamer/DarkBot/tree/dev>
 
 After building, copy these files into your DarkBot `lib` directory:
 
 - `browser/dist/darkbot_browser_linux.AppImage`
 - `build/client/DarkTanos.so`
-- `build/do_lib/libdo_lib.so`
 
-You can copy them manually, or use `copy.sh` as described below.
+You can copy them manually, or use `copy.sh` as described below. Users of a release only
+need `DarkTanos.so`: the browser is downloaded at the first start (see
+[Browser download](#browser-download)).
 
 ### Important: prevent lib overwrite in DarkBot
 
-In DarkBot `LibSetup`, disable/skip logic that overwrites these files in the bot `lib` directory:
+In DarkBot `LibSetup`, disable/skip logic that overwrites `DarkTanos.so` in the bot `lib`
+directory. This is required so your locally built version remains in use.
 
-- `DarkTanos.so`
-- `libdo_lib.so`
+## Browser download
 
-This is required so your locally built versions remain in use.
+`DarkTanos.so` has the SHA256 of the browser it was built with (`browser/dist/` at build
+time) and starts only that browser. When `lib/darkbot_browser_linux.AppImage` is missing or
+another version, the bot opens a window that downloads the browser of its version from the
+GitHub release, `<BROWSER_RELEASES_URL>/download/v<API_VERSION>/darkbot_browser_linux.AppImage`
+(CMake cache variable, default `https://github.com/do-gamer/do_lib/releases`), and starts it
+once the file is verified and in place. The window is written for every user: it says what
+happens in plain words, shows the progress, and has two buttons:
+
+- **Stop download**: stops it; the window then offers **Download again**.
+- **Download in web browser instead**: opens the release page in the web browser with
+  step-by-step instructions, and waits for the file in the user's Downloads folder
+  (`xdg-user-dir DOWNLOAD` and `~/Downloads`): the right file is moved into `lib/` by itself.
+  A file copied into `lib/` by hand works too.
+
+A file with another SHA256 replaces nothing. The window is the class
+`client/java/tanos/BrowserDownload.java`, compiled at build time and built into
+`DarkTanos.so` (`cmake/embed_class.cmake`); it runs in the bot's JVM, in a class loader of
+its own, and logs to the Tanos log (`[BrowserDownload] ...`). Without a display the browser
+is downloaded without the window. `TANOS_BROWSER_URL` in the bot's environment downloads
+the file from another URL instead (tests, mirrors); it is verified the same way.
+
+This needs releases to keep their files: replacing the AppImage of a published release
+breaks every `DarkTanos.so` of that version. A browser change gets a new version. A
+`DarkTanos.so` you build yourself expects the browser of its own build (Electron builds are
+not byte-identical), so copy that one into `lib/`; the download of a release would not
+match it.
 
 ## Optional copy helper
 
@@ -268,4 +298,6 @@ cp copy.sh.example copy.sh
 chmod +x copy.sh
 ```
 
-Then `./build.sh -b` will copy artifacts automatically.
+Then `./build.sh -b` will copy artifacts automatically. Each file is copied next to the old
+one and renamed over it: writing into `DarkTanos.so` while the bot runs it would crash the
+bot. The next browser launch uses the new library; the bot's own part needs a bot restart.

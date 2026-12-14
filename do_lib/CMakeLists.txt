@@ -1,8 +1,10 @@
 project(do_lib LANGUAGES CXX)
 
+# Flash hooks, built into DarkTanos.so (client/): the bot client preloads that library into the
+# browser, where its dlopen interposer installs the hooks once flash loads (do_lib_linux.cpp).
 include_directories(../third_party/)
 
-add_library(${PROJECT_NAME} SHARED
+add_library(${PROJECT_NAME} OBJECT
     do_lib_linux.cpp
     disassembler.cpp
     ipc.cpp
@@ -15,11 +17,6 @@ add_library(${PROJECT_NAME} SHARED
     singleton.cpp
     flash_stuff.cpp
 )
-target_compile_options(${PROJECT_NAME} PUBLIC -Wall)
+target_compile_options(${PROJECT_NAME} PRIVATE -Wall)
 
-target_link_libraries(${PROJECT_NAME} subhook pthread ${CMAKE_DL_LIBS})
-
-
-# only the LD_PRELOAD interposer is exported; nothing of ours may clash with symbols in the browser
-target_link_options(${PROJECT_NAME} PRIVATE -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map)
-set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/exports.map)
+target_link_libraries(${PROJECT_NAME} PUBLIC subhook pthread ${CMAKE_DL_LIBS})

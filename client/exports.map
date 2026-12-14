@@ -1,8 +1,12 @@
+/* One library for the bot's JVM and the browser: the JNI entry points for the JVM, and the
+   LD_PRELOAD interposer of do_lib for the browser's processes (do_lib/do_lib_linux.cpp).
+   Nothing else of ours may clash with symbols of either process. */
 {
   global:
     Java_*;
     JNI_OnLoad;
     JNI_OnUnload;
+    dlopen;
   local:
     *;
 };
