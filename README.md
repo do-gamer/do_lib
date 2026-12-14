@@ -53,11 +53,51 @@ What this does:
 Flags: `-c` clean build, `-b` build the browser, `-d` portable build in Docker,
 `--no-copy` skip `copy.sh` (e.g. test builds).
 
+## DarkBot build requirements
+
+Your DarkBot base must be:
+
+- Latest changes from: <https://github.com/darkbot-reloaded/DarkBot>
+- Including PR: <https://github.com/darkbot-reloaded/DarkBot/pull/493>
+
+Or simply use the `dev` branch from my fork with this PR already merged: <https://github.com/do-gamer/DarkBot/tree/dev>
+
+After building, copy these files into your DarkBot `lib` directory:
+
+- `browser/dist/darkbot_browser_linux.AppImage`
+- `build/client/DarkTanos.so`
+
+You can copy them manually, or use `copy.sh` as described below. Users of a release only
+need `DarkTanos.so`: the browser is downloaded at the first start (see
+[Browser download](#browser-download)).
+
+### Important: prevent lib overwrite in DarkBot
+
+In DarkBot `LibSetup`, disable/skip logic that overwrites `DarkTanos.so` in the bot `lib`
+directory. This is required so your locally built version remains in use.
+
 ## Set executable permission for AppImage
 
 ```bash
 chmod +x browser/dist/darkbot_browser_linux.AppImage
 ```
+
+## Optional copy helper
+
+If you want automatic copy to your DarkBot `lib` folder after each build:
+
+1. Copy `copy.sh.example` to `copy.sh`
+2. Set destination path (`DEST`) in `copy.sh`
+3. Make it executable:
+
+```bash
+cp copy.sh.example copy.sh
+chmod +x copy.sh
+```
+
+Then `./build.sh -b` will copy artifacts automatically. Each file is copied next to the old
+one and renamed over it: writing into `DarkTanos.so` while the bot runs it would crash the
+bot. The next browser launch uses the new library; the bot's own part needs a bot restart.
 
 ## Quick verification / smoke test
 
@@ -233,29 +273,6 @@ the names (tests the structure lookup).
 Leftover shared memory segments from older versions (killed flash processes) can be
 listed with `ipcs -m` (1024 byte segments with `nattch 0`) and removed with `ipcrm -m <id>`.
 
-## DarkBot build requirements
-
-Your DarkBot base must be:
-
-- Latest changes from: <https://github.com/darkbot-reloaded/DarkBot>
-- Including PR: <https://github.com/darkbot-reloaded/DarkBot/pull/493>
-
-Or simply use the `dev` branch from my fork with this PR already merged: <https://github.com/do-gamer/DarkBot/tree/dev>
-
-After building, copy these files into your DarkBot `lib` directory:
-
-- `browser/dist/darkbot_browser_linux.AppImage`
-- `build/client/DarkTanos.so`
-
-You can copy them manually, or use `copy.sh` as described below. Users of a release only
-need `DarkTanos.so`: the browser is downloaded at the first start (see
-[Browser download](#browser-download)).
-
-### Important: prevent lib overwrite in DarkBot
-
-In DarkBot `LibSetup`, disable/skip logic that overwrites `DarkTanos.so` in the bot `lib`
-directory. This is required so your locally built version remains in use.
-
 ## Browser download
 
 `DarkTanos.so` has the SHA256 of the browser it was built with (`browser/dist/` at build
@@ -284,20 +301,3 @@ breaks every `DarkTanos.so` of that version. A browser change gets a new version
 `DarkTanos.so` you build yourself expects the browser of its own build (Electron builds are
 not byte-identical), so copy that one into `lib/`; the download of a release would not
 match it.
-
-## Optional copy helper
-
-If you want automatic copy to your DarkBot `lib` folder after each build:
-
-1. Copy `copy.sh.example` to `copy.sh`
-2. Set destination path (`DEST`) in `copy.sh`
-3. Make it executable:
-
-```bash
-cp copy.sh.example copy.sh
-chmod +x copy.sh
-```
-
-Then `./build.sh -b` will copy artifacts automatically. Each file is copied next to the old
-one and renamed over it: writing into `DarkTanos.so` while the bot runs it would crash the
-bot. The next browser launch uses the new library; the bot's own part needs a bot restart.
