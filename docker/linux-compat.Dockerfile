@@ -1,4 +1,4 @@
-# Toolchain for portable Linux builds of DarkTanos.so / libdo_lib.so.
+# Toolchain for portable Linux builds of DarkTanos.so (javac: its browser download window).
 # Built against glibc 2.31 (Ubuntu 20.04), so the libraries load on Ubuntu 20.04+,
 # Linux Mint 20+, Debian 11+, Fedora 32+, and other current distributions.
 # libstdc++/libgcc are linked statically (see CMakeLists.txt).

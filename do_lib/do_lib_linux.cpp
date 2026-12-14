@@ -9,6 +9,8 @@
 
 
 // Interposes libc's dlopen via LD_PRELOAD; must stay exported with -fvisibility=hidden.
+// Built into DarkTanos.so, which the bot client preloads into the browser. The bot's JVM loads
+// the same library with System.load (RTLD_LOCAL): there this dlopen interposes nothing.
 extern "C" __attribute__((visibility("default"))) void *dlopen(const char *filename, int flags)
 {
     static auto *original = reinterpret_cast<void *(*)(const char *, int)>(dlsym(RTLD_NEXT, "dlopen"));
@@ -27,7 +29,8 @@ extern "C" __attribute__((visibility("default"))) void *dlopen(const char *filen
     return r;
 }
 
-// Every browser process loads us; per-process load/unload lines only with TANOS_DEBUG=1
+// Every browser process loads us (and the bot's JVM); per-process load/unload lines only
+// with TANOS_DEBUG=1
 static const bool g_debug = getenv("TANOS_DEBUG") != nullptr;
 
 int __attribute__((constructor)) lib_ctor ()

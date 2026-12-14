@@ -6,11 +6,18 @@
 #include <vector>
 
 #include "bot_client.h"
+#include "browser_download.h"
 #include "utils.h"
 
-// Never destroyed: native threads (paste worker, marker, JNI callers) may still use it
-// while the JVM exits. The browser is stopped from an exit handler instead.
-static BotClient &client = *new BotClient();
+// The bot client exists in the bot's JVM only: this library is also preloaded into every
+// browser process (do_lib's flash hooks), where nothing of the client may run. Created in
+// JNI_OnLoad. Never destroyed: native threads (paste worker, marker, JNI callers) may still use
+// it while the JVM exits; the browser is stopped from an exit handler instead.
+static BotClient &client()
+{
+    static BotClient &instance = *new BotClient();
+    return instance;
+}
 
 namespace
 {
@@ -68,7 +75,7 @@ namespace
         if (!data)
             return;
 
-        ssize_t n = ProcUtil::ReadMemoryBytes(client.FlashPid(), static_cast<uintptr_t>(address), data, static_cast<size_t>(length));
+        ssize_t n = ProcUtil::ReadMemoryBytes(client().FlashPid(), static_cast<uintptr_t>(address), data, static_cast<size_t>(length));
         size_t got = n > 0 ? static_cast<size_t>(n) : 0;
         if (got < static_cast<size_t>(length))
             std::memset(static_cast<uint8_t *>(data) + got, 0, static_cast<size_t>(length) - got);
@@ -77,34 +84,38 @@ namespace
     }
 }
 
-__attribute__((constructor)) static void lib_ctor()
+// Called by the JVM only (System.load), never in the browser's processes.
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *)
 {
     utils::log_timestamp_str(); // force timestamp init before any log call
-    atexit([] { client.Shutdown(); });
+    browser_download::Init(vm);
+    client();
+    atexit([] { client().Shutdown(); });
+    return JNI_VERSION_1_6;
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_setData
   (JNIEnv *env, jobject, jstring jurl, jstring jsid, jstring preloader, jstring vars)
 {
-    client.SetCredentials(JString(env, jsid).str(), JString(env, jurl).str());
+    client().SetCredentials(JString(env, jsid).str(), JString(env, jurl).str());
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_createWindow
   (JNIEnv *env, jobject)
 {
-    client.LaunchBrowser();
+    client().LaunchBrowser();
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_setSize
   (JNIEnv *, jobject, jint jw, jint jh)
 {
-    client.SendBrowserCommand("setSize", {{"w", std::to_string(jw)}, {"h", std::to_string(jh)}});
+    client().SendBrowserCommand("setSize", {{"w", std::to_string(jw)}, {"h", std::to_string(jh)}});
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_setVisible
   (JNIEnv *, jobject, jboolean jv)
 {
-    client.ToggleBrowserVisibility(jv);
+    client().ToggleBrowserVisibility(jv);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_setMinimized
@@ -112,32 +123,32 @@ JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_setMinimized
 {
     // Using the same hiding approach as with "setVisible", since minimizing causes lags and increases the tick.
     // The boolean "jv" is inverted because "setMinimized(true)" should hide the window. 
-    client.ToggleBrowserVisibility(!jv);
+    client().ToggleBrowserVisibility(!jv);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_reload
   (JNIEnv *, jobject)
 {
-    client.Refresh();
+    client().Refresh();
 }
 
 JNIEXPORT jboolean JNICALL Java_eu_darkbot_api_DarkTanos_isValid
   (JNIEnv *, jobject)
 {
-    return client.IsValid();
+    return client().IsValid();
 }
 
 JNIEXPORT jlong JNICALL Java_eu_darkbot_api_DarkTanos_getMemoryUsage
   (JNIEnv *, jobject)
 {
-    pid_t pid = client.FlashPid() > 0 ? client.FlashPid() : client.Pid();
+    pid_t pid = client().FlashPid() > 0 ? client().FlashPid() : client().Pid();
     return ProcUtil::GetMemoryUsage(pid) / 1024;
 }
 
 JNIEXPORT jdouble JNICALL Java_eu_darkbot_api_DarkTanos_getCpuUsage
   (JNIEnv *, jobject)
 {
-    pid_t pid = client.FlashPid() > 0 ? client.FlashPid() : client.Pid();
+    pid_t pid = client().FlashPid() > 0 ? client().FlashPid() : client().Pid();
     return ProcUtil::GetCpuUsage(pid);
 }
 
@@ -151,13 +162,13 @@ JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_keyClick
   (JNIEnv *, jobject, jint c)
 {
     // Use legacy flash key click path for basic actions like attack, jump, and other simple keys.
-    client.KeyClickLegacy(c);
+    client().KeyClickLegacy(c);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_sendText
   (JNIEnv *env, jobject, jstring jtext)
 {
-    client.SendText(JString(env, jtext).str());
+    client().SendText(JString(env, jtext).str());
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_pasteText
@@ -166,69 +177,69 @@ JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_pasteText
     auto values = to_vector(env, jactions);
     std::vector<uint64_t> actions(values.begin(), values.end());
 
-    client.PasteText(JString(env, jtext).str(), actions);
+    client().PasteText(JString(env, jtext).str(), actions);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_mouseMove
   (JNIEnv *, jobject, jint x, jint y)
 {
-    client.MouseMove(x, y);
+    client().MouseMove(x, y);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_mouseDown
   (JNIEnv *, jobject, jint x, jint y)
 {
-    client.MouseDown(x, y);
+    client().MouseDown(x, y);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_mouseUp
   (JNIEnv *, jobject, jint x, jint y)
 {
-    client.MouseUp(x, y);
+    client().MouseUp(x, y);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_mouseClick
   (JNIEnv *, jobject, jint x, jint y)
 {
-    client.MouseClick(x, y);
+    client().MouseClick(x, y);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_setCursorMarker
   (JNIEnv *, jobject, jboolean enable)
 {
     // Show red dot at the cursor position (useful for debugging)
-    client.EnableCursorMarker(enable);
+    client().EnableCursorMarker(enable);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_postActions
   (JNIEnv *env, jobject, jlongArray jactions)
 {
     auto values = to_vector(env, jactions);
-    client.PostActions(std::vector<uint64_t>(values.begin(), values.end()));
+    client().PostActions(std::vector<uint64_t>(values.begin(), values.end()));
 }
 
 JNIEXPORT jint JNICALL Java_eu_darkbot_api_DarkTanos_readInt
   (JNIEnv *, jobject, jlong addr)
 {
-    return client.Read<int>(addr);
+    return client().Read<int>(addr);
 }
 
 JNIEXPORT jlong JNICALL Java_eu_darkbot_api_DarkTanos_readLong
   (JNIEnv *, jobject, jlong addr)
 {
-    return client.Read<uintptr_t>(addr);
+    return client().Read<uintptr_t>(addr);
 }
 
 JNIEXPORT jdouble JNICALL Java_eu_darkbot_api_DarkTanos_readDouble
   (JNIEnv *, jobject, jlong addr)
 {
-    return client.Read<double>(addr);
+    return client().Read<double>(addr);
 }
 
 JNIEXPORT jboolean JNICALL Java_eu_darkbot_api_DarkTanos_readBoolean
   (JNIEnv *, jobject, jlong addr)
 {
-    return client.Read<bool>(addr);
+    return client().Read<bool>(addr);
 }
 
 JNIEXPORT jbyteArray JNICALL Java_eu_darkbot_api_DarkTanos_readBytes__JI
@@ -254,53 +265,53 @@ JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_readBytes__J_3BI
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_replaceInt
   (JNIEnv *, jobject, jlong jaddr, jint jold, jint jnew)
 {
-    if (client.Read<int>(jaddr) == jold)
-        client.Write(jaddr, jnew);
+    if (client().Read<int>(jaddr) == jold)
+        client().Write(jaddr, jnew);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_replaceLong
   (JNIEnv *, jobject, jlong jaddr, jlong jold, jlong jnew)
 {
-    if (client.Read<jlong>(jaddr) == jold)
-        client.Write(jaddr, jnew);
+    if (client().Read<jlong>(jaddr) == jold)
+        client().Write(jaddr, jnew);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_replaceDouble
   (JNIEnv *, jobject, jlong jaddr, jdouble jold, jdouble jnew)
 {
-    if (client.Read<double>(jaddr) == jold)
-        client.Write(jaddr, jnew);
+    if (client().Read<double>(jaddr) == jold)
+        client().Write(jaddr, jnew);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_replaceBoolean
   (JNIEnv *, jobject, jlong jaddr, jboolean jold, jboolean jnew)
 {
-    if (client.Read<bool>(jaddr) == jold)
-        client.Write(jaddr, jnew);
+    if (client().Read<bool>(jaddr) == jold)
+        client().Write(jaddr, jnew);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_writeInt
   (JNIEnv *, jobject, jlong jaddr, jint jval)
 {
-    client.Write(jaddr, jval);
+    client().Write(jaddr, jval);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_writeLong
   (JNIEnv *, jobject, jlong jaddr, jlong jval)
 {
-    client.Write(jaddr, jval);
+    client().Write(jaddr, jval);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_writeDouble
   (JNIEnv *, jobject, jlong jaddr, jdouble jval)
 {
-    client.Write(jaddr, jval);
+    client().Write(jaddr, jval);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_writeBoolean
   (JNIEnv *, jobject, jlong jaddr, jboolean jval)
 {
-    client.Write(jaddr, jval);
+    client().Write(jaddr, jval);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_writeBytes
@@ -315,7 +326,7 @@ JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_writeBytes
     void *data = env->GetPrimitiveArrayCritical(jval, nullptr);
     if (!data)
         return;
-    ProcUtil::WriteMemoryBytes(client.FlashPid(), static_cast<uintptr_t>(jaddr), data, static_cast<size_t>(size));
+    ProcUtil::WriteMemoryBytes(client().FlashPid(), static_cast<uintptr_t>(jaddr), data, static_cast<size_t>(size));
     env->ReleasePrimitiveArrayCritical(jval, data, JNI_ABORT);
 }
 
@@ -324,7 +335,7 @@ JNIEXPORT jlongArray JNICALL Java_eu_darkbot_api_DarkTanos_queryInt
 {
     if (jamount <= 0)
         return env->NewLongArray(0);
-    auto out = client.QueryMemory(reinterpret_cast<const uint8_t *>(&jquery), sizeof(jquery), static_cast<size_t>(jamount));
+    auto out = client().QueryMemory(reinterpret_cast<const uint8_t *>(&jquery), sizeof(jquery), static_cast<size_t>(jamount));
     return to_jarray(env, out);
 }
 
@@ -333,7 +344,7 @@ JNIEXPORT jlongArray JNICALL Java_eu_darkbot_api_DarkTanos_queryLong
 {
     if (jamount <= 0)
         return env->NewLongArray(0);
-    auto out = client.QueryMemory(reinterpret_cast<const uint8_t *>(&jquery), sizeof(jquery), static_cast<size_t>(jamount));
+    auto out = client().QueryMemory(reinterpret_cast<const uint8_t *>(&jquery), sizeof(jquery), static_cast<size_t>(jamount));
     return to_jarray(env, out);
 }
 
@@ -347,7 +358,7 @@ JNIEXPORT jlongArray JNICALL Java_eu_darkbot_api_DarkTanos_queryBytes
     std::vector<uint8_t> query(static_cast<size_t>(query_size));
     env->GetByteArrayRegion(jquery, 0, query_size, reinterpret_cast<jbyte*>(query.data()));
 
-    auto out = client.QueryMemory(query.data(), query.size(), static_cast<size_t>(jamount));
+    auto out = client().QueryMemory(query.data(), query.size(), static_cast<size_t>(jamount));
     return to_jarray(env, out);
 }
 
@@ -355,7 +366,7 @@ JNIEXPORT jlongArray JNICALL Java_eu_darkbot_api_DarkTanos_queryBytes
 JNIEXPORT jboolean JNICALL Java_eu_darkbot_api_DarkTanos_sendNotification
   (JNIEnv *env, jobject, jlong screen_manager, jstring jname, jlongArray jargs)
 {
-    return client.SendNotification(screen_manager, JString(env, jname).str(), to_vector(env, jargs));
+    return client().SendNotification(screen_manager, JString(env, jname).str(), to_vector(env, jargs));
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_selectEntity
@@ -367,24 +378,24 @@ JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_selectEntity
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_refine
   (JNIEnv *env, jobject, jlong joreutils, jint jore, jint jamount)
 {
-    client.RefineOre(joreutils, jore, jamount);
+    client().RefineOre(joreutils, jore, jamount);
 }
 
 JNIEXPORT jboolean JNICALL Java_eu_darkbot_api_DarkTanos_useItem
   (JNIEnv *env, jobject, jlong conn_manager, jstring jname, jint jdunno, jlongArray jargs)
 {
-    return client.UseItem(JString(env, jname).str(), 1, 0);
+    return client().UseItem(JString(env, jname).str(), 1, 0);
 }
 
 JNIEXPORT jlong JNICALL Java_eu_darkbot_api_DarkTanos_callMethod
   (JNIEnv *env, jobject, jlong jthis, jint jindex, jlongArray jargs)
 {
-    return client.CallMethod(jthis, jindex, to_vector(env, jargs));
+    return client().CallMethod(jthis, jindex, to_vector(env, jargs));
 }
 
 JNIEXPORT jint JNICALL Java_eu_darkbot_api_DarkTanos_checkMethodSignature
   (JNIEnv *env, jobject, jlong object, jint index, jboolean check_name, jstring sig)
 {
-    return client.CheckMethodSignature(object, index, check_name, JString(env, sig).str());
+    return client().CheckMethodSignature(object, index, check_name, JString(env, sig).str());
 }
 

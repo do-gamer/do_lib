@@ -12,10 +12,9 @@ BUILD_DIR="./build"
 # and the host (or tools like VS Code that configure ./build); results are copied to ./build.
 DOCKER_BUILD_DIR="./build-docker"
 CLIENT_LIB_DIR="$BUILD_DIR/client"
-DO_LIB_DIR="$BUILD_DIR/do_lib"
 
 COMPAT_IMAGE="darktanos-build:ubuntu20.04"
-# Newest glibc symbol version the libraries may require (Ubuntu 20.04 / Mint 20 / Debian 11)
+# Newest glibc symbol version the library may require (Ubuntu 20.04 / Mint 20 / Debian 11)
 COMPAT_GLIBC="2.31"
 
 # Command line flags
@@ -52,15 +51,15 @@ while [[ $# -gt 0 ]]; do
             echo "Usage: $0 [-c] [-b] [-d] [--no-copy]"
             echo "  -c: Clean build directory (and browser/dist) before building"
             echo "  -b: Build browser component first"
-            echo "  -d: Build the native libraries in Docker (Ubuntu 20.04 toolchain) so they"
-            echo "      run on all common distributions (recommended for release builds)"
+            echo "  -d: Build the native library in Docker (Ubuntu 20.04 toolchain) so it"
+            echo "      runs on all common distributions (recommended for release builds)"
             echo "  --no-copy: Don't run copy.sh after the build (e.g. test builds)"
             exit 1
             ;;
     esac
 done
 
-# Configure and compile the native libraries into the given build directory.
+# Configure and compile the native library into the given build directory.
 build_native() {
     local toolchain="$1"
     local BUILD_DIR="$2"
@@ -82,7 +81,7 @@ build_native() {
     cmake --build "$BUILD_DIR" -j "$(nproc 2>/dev/null || echo 2)"
 }
 
-# Inside the container only the native libraries are built (called by -d).
+# Inside the container only the native library is built (called by -d).
 if [[ "$IN_CONTAINER" == "true" ]]; then
     build_native "docker-ubuntu20.04" "$DOCKER_BUILD_DIR"
     exit 0
@@ -136,7 +135,7 @@ if [[ "$BUILD_BROWSER" == "true" ]]; then
     cd ${RUN_PATH}
 fi
 
-# Configure and build the native libraries with optimizations
+# Configure and build the native library with optimizations
 if [[ "$DOCKER_BUILD" == "true" ]]; then
     command -v docker >/dev/null 2>&1 || { echo "❌ docker not found (required for -d)"; exit 1; }
     echo "Building toolchain image $COMPAT_IMAGE..."
@@ -146,9 +145,8 @@ if [[ "$DOCKER_BUILD" == "true" ]]; then
     docker run --rm -u "$(id -u):$(id -g)" -v "$RUN_PATH:$RUN_PATH" -w "$RUN_PATH" \
         "$COMPAT_IMAGE" ./build.sh --in-container
 
-    mkdir -p "$CLIENT_LIB_DIR" "$DO_LIB_DIR"
+    mkdir -p "$CLIENT_LIB_DIR"
     cp "$DOCKER_BUILD_DIR/client/libDarkTanos.so" "$CLIENT_LIB_DIR/libDarkTanos.so"
-    cp "$DOCKER_BUILD_DIR/do_lib/libdo_lib.so" "$DO_LIB_DIR/libdo_lib.so"
 else
     build_native "host" "$BUILD_DIR"
 fi
@@ -158,16 +156,15 @@ if [[ -f "$CLIENT_LIB_DIR/libDarkTanos.so" ]]; then
 	mv "$CLIENT_LIB_DIR/libDarkTanos.so" "$CLIENT_LIB_DIR/DarkTanos.so"
 fi
 
-# Strip unneeded symbols from the shared libraries to reduce size
+# Strip unneeded symbols from the shared library to reduce size
 if command -v strip >/dev/null 2>&1; then
     strip --strip-unneeded "$CLIENT_LIB_DIR/DarkTanos.so"
-    strip --strip-unneeded "$DO_LIB_DIR/libdo_lib.so"
 else
     echo "strip not found; skipping symbol stripping." >&2
 fi
 
-# Report the minimum glibc the libraries need, so incompatible builds are noticed early
-for lib in "$CLIENT_LIB_DIR/DarkTanos.so" "$DO_LIB_DIR/libdo_lib.so"; do
+# Report the minimum glibc the library needs, so incompatible builds are noticed early
+for lib in "$CLIENT_LIB_DIR/DarkTanos.so"; do
     required=$(objdump -T "$lib" 2>/dev/null | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -Vu | tail -1)
     if [[ -n "$required" ]] && [[ "$(printf '%s\n%s\n' "$COMPAT_GLIBC" "$required" | sort -V | tail -1)" != "$COMPAT_GLIBC" ]]; then
         echo "⚠️  $lib requires glibc $required: it won't load on older distributions (Ubuntu 20.04 / Mint 20 need <= $COMPAT_GLIBC)."
