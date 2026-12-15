@@ -3,6 +3,7 @@ package tanos;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
+import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JFrame;
@@ -18,6 +19,7 @@ import java.awt.BorderLayout;
 import java.awt.Desktop;
 import java.awt.FlowLayout;
 import java.awt.GraphicsEnvironment;
+import java.awt.Image;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.File;
@@ -471,6 +473,7 @@ public final class BrowserDownload extends WindowAdapter {
         frame = new JFrame(NAME + " download (Tanos API " + version + ")");
         frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         frame.addWindowListener(this);
+        setBotIcon();
 
         heading = new JLabel();
         progress = new JProgressBar(0, 1000);
@@ -487,6 +490,20 @@ public final class BrowserDownload extends WindowAdapter {
         content.add(body, BorderLayout.CENTER);
         content.add(buttons, BorderLayout.SOUTH);
         frame.setContentPane(content);
+    }
+
+    /** Gives the window (its dialogs take it over) DarkBot's icon from the bot's jar, instead of Java's. */
+    private void setBotIcon() {
+        URL icon = ClassLoader.getSystemResource("icon.png");
+        if (icon == null)
+            return;
+        // on a scaled desktop Java (X11) shows its own icon instead of one of 256 screen pixels or more
+        double scale = frame.getGraphicsConfiguration().getDefaultTransform().getScaleX();
+        int size = 128;
+        while (size * scale >= 256)
+            size /= 2;
+        Image image = new ImageIcon(icon).getImage().getScaledInstance(size, size, Image.SCALE_SMOOTH);
+        frame.setIconImage(new ImageIcon(image).getImage()); // ImageIcon waits until it's scaled
     }
 
     /** Shows a step: a heading, its parts from top to bottom, and the buttons at the bottom. */

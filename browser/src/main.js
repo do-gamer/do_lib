@@ -118,6 +118,7 @@ function createWindow(url, sid, apiVersion, launchGame = false) {
         splashScreenOpts: {
             width: 300,
             height: 300,
+            icon: icon,
             frame: true,
             alwaysOnTop: true,
             webPreferences: {
