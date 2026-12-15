@@ -29,6 +29,7 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
@@ -50,11 +51,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Downloads the browser (darkbot_browser_linux.AppImage) of this Tanos API version from its
- * GitHub release, in a window meant for every user: it says in plain words what happens and
- * what to do, shows the progress, and has buttons to stop the download or to download the
- * file with the web browser instead. In that case it waits for the file in the user's
- * Downloads folder and moves it into the bot's lib folder by itself. A file must have the
- * SHA256 the library was built with, otherwise it doesn't replace anything.
+ * GitHub release (or from the URL given to build.sh --browser-url), in a window meant for every
+ * user: it says in plain words what happens and what to do, shows the progress, and has buttons
+ * to stop the download or to download the file with the web browser instead. In that case it
+ * waits for the file in the user's Downloads folder and moves it into the bot's lib folder by
+ * itself. A file must have the SHA256 the library was built with, otherwise it doesn't replace
+ * anything.
  *
  * Built into DarkTanos.so: client/browser_download.cpp defines this class in the bot's JVM (in
  * a class loader of its own) when the browser file is missing or of another version, and
@@ -78,6 +80,7 @@ public final class BrowserDownload extends WindowAdapter {
     private final String url, pageUrl, sha256, version;
     private final Path target, part;
     private final boolean missing;
+    private final boolean direct; // no download page: the web browser opens the file's URL
     private final boolean headless = GraphicsEnvironment.isHeadless();
 
     // Every download, every wait for the user's download and every stop takes a new
@@ -92,11 +95,13 @@ public final class BrowserDownload extends WindowAdapter {
     private JPanel body, buttons;
     private JProgressBar progress;
     private boolean downloading; // closing the window asks first
+    private boolean signIn;      // GitHub's download limit: the web browser needs the user's GitHub account
     private boolean done;        // the browser file is there: the window closes by itself
 
     private BrowserDownload(String url, String pageUrl, String target, String sha256, String version, boolean missing) {
         this.url = url;
-        this.pageUrl = pageUrl;
+        this.direct = pageUrl.isEmpty();
+        this.pageUrl = direct ? url : pageUrl;
         this.sha256 = sha256;
         this.version = version;
         this.target = Paths.get(target);
@@ -107,6 +112,7 @@ public final class BrowserDownload extends WindowAdapter {
     /**
      * Opens the window and starts the download (called by browser_download.cpp, any thread).
      *
+     * @param pageUrl the page with the file for the web browser, empty: the web browser opens |url|
      * @param missing true: there is no browser file, false: it's of another version
      */
     public static BrowserDownload start(String url, String pageUrl, String target, String sha256,
@@ -213,12 +219,21 @@ public final class BrowserDownload extends WindowAdapter {
             c.setRequestProperty("User-Agent", "DarkTanos/" + version);
 
             int code = c.getResponseCode();
+            if (githubLimit(code)) {
+                String retryAfter = c.getHeaderField("Retry-After");
+                log("HTTP " + code + " " + c.getResponseMessage() + " for " + url + ", Retry-After " + retryAfter
+                        + ": GitHub's limit for downloads without an account. Sign in to GitHub in a web browser,"
+                        + " download " + pageUrl + " and put " + FILE_NAME + " into " + target.getParent());
+                ui(gen, () -> showGithubLimit(retryAfter));
+                return;
+            }
             if (code != HttpURLConnection.HTTP_OK) {
                 log("HTTP " + code + " " + c.getResponseMessage() + " for " + url
-                        + (code == HttpURLConnection.HTTP_NOT_FOUND
+                        + (code == HttpURLConnection.HTTP_NOT_FOUND && !direct
                         ? " (a DarkTanos.so newer than the latest release needs the browser of its own build)" : ""));
                 throw new IOException(code == HttpURLConnection.HTTP_NOT_FOUND
-                        ? "The download page has no " + NAME + " for this version (" + version + ")."
+                        ? "The " + (direct ? "download server" : "download page") + " has no " + NAME
+                        + " for this version (" + version + ")."
                         : "The download server answered with an error (HTTP " + code + ").");
             }
 
@@ -265,7 +280,7 @@ public final class BrowserDownload extends WindowAdapter {
                         + " built yourself needs the browser of the same build: browser/dist/" + FILE_NAME + ")");
                 throw new IOException("The downloaded file doesn't belong to this version of the bot's"
                         + " DarkTanos.so (" + version + "). Get DarkTanos.so and the " + NAME
-                        + " from the same download page.");
+                        + " from the same " + (direct ? "place." : "download page."));
             }
 
             if (!current(gen))
@@ -314,6 +329,14 @@ public final class BrowserDownload extends WindowAdapter {
         if (e instanceof IOException && e.getMessage() != null)
             return e.getMessage();
         return "Unexpected error: " + e;
+    }
+
+    /**
+     * GitHub limits requests without an account per internet address and answers with 429 or 403
+     * then (a release that doesn't exist is a 404). A signed-in web browser has a higher limit.
+     */
+    private boolean githubLimit(int code) {
+        return (code == 429 || code == HttpURLConnection.HTTP_FORBIDDEN) && host().equalsIgnoreCase("github.com");
     }
 
     private String host() {
@@ -366,8 +389,9 @@ public final class BrowserDownload extends WindowAdapter {
                                 String name = escape(file.getFileName().toString());
                                 ui(gen, () -> {
                                     status.setText(waiting("The file <b>" + name + "</b> in your Downloads folder"
-                                            + " is not the right version. Please download the file from the page"
-                                            + " that opened."));
+                                            + " is not the right version. Please "
+                                            + (direct ? "press <b>Open download link</b> to download the right one."
+                                            : "download the file from the page that opened.")));
                                     frame.pack();
                                 });
                                 continue;
@@ -491,8 +515,16 @@ public final class BrowserDownload extends WindowAdapter {
         frame.getContentPane().requestFocusInWindow();
     }
 
+    /** The button for Enter. The look and feel may show it in bold: the window is sized again. */
+    private void setDefault(JButton b) {
+        frame.getRootPane().setDefaultButton(b);
+        b.revalidate();
+        frame.pack();
+    }
+
     private void showDownloading() {
         downloading = true;
+        signIn = false;
         progress.setIndeterminate(true);
         progress.setString("Connecting...");
         status.setText(" ");
@@ -513,8 +545,9 @@ public final class BrowserDownload extends WindowAdapter {
                     log("download stopped by the user");
                     showStopped();
                 }),
-                button("Download in web browser instead", "Only if this download doesn't work: opens the"
-                        + " download page in your web browser.", this::showManual));
+                button("Download in web browser instead", "Only if this download doesn't work: "
+                        + (direct ? "downloads the file with your web browser."
+                        : "opens the download page in your web browser."), this::showManual));
     }
 
     private void showProgress(long received, long total, long elapsedNanos) {
@@ -539,9 +572,9 @@ public final class BrowserDownload extends WindowAdapter {
                                 + "Press <b>Download again</b>, or download it with your web browser."),
                 },
                 again,
-                button("Download in web browser", "Opens the download page in your web browser.", this::showManual),
+                button("Download in web browser", openTip(), this::showManual),
                 button("Close", "Closes this window. The bot can't play without the " + NAME + ".", this::close));
-        frame.getRootPane().setDefaultButton(again);
+        setDefault(again);
     }
 
     private void showFailed(String error) {
@@ -553,16 +586,40 @@ public final class BrowserDownload extends WindowAdapter {
                                 + "Press <b>Try again</b>, or download it with your web browser."),
                 },
                 again,
-                button("Download in web browser", "Opens the download page in your web browser.", this::showManual),
+                button("Download in web browser", openTip(), this::showManual),
                 button("Close", "Closes this window. The bot can't play without the " + NAME + ".", this::close));
-        frame.getRootPane().setDefaultButton(again);
+        setDefault(again);
+    }
+
+    private void showGithubLimit(String retryAfter) {
+        downloading = false;
+        signIn = true;
+        String wait = retryAfter != null && retryAfter.matches("[1-9][0-9]{0,5}")
+                ? "wait " + duration(Integer.parseInt(retryAfter)) : "wait some time";
+        JButton github = button("Sign in to GitHub and download", "Opens the GitHub sign-in page in your web"
+                + " browser and shows the next steps here.", this::showManual);
+        view("GitHub download limit reached",
+                new JComponent[] {
+                        text("The " + NAME + " is stored on the website GitHub. GitHub limits downloads without an"
+                                + " account, and the limit is reached for your internet connection.<br><br>"
+                                + "<b>What to do:</b> press <b>Sign in to GitHub and download</b>. If you have no"
+                                + " GitHub account, you can create one there for free.<br><br>"
+                                + "Or " + wait + " and press <b>Try again</b>."),
+                },
+                github,
+                button("Try again", "Starts the download again.", this::download),
+                button("Close", "Closes this window. The bot can't play without the " + NAME + ".", this::close));
+        setDefault(github);
     }
 
     private void showManual() {
         downloading = false;
         stopDownload();
-        log("download with the web browser chosen by the user: " + pageUrl);
-        open(pageUrl);
+        // GitHub opens the page (or starts the download) after the sign-in
+        String first = signIn
+                ? "https://github.com/login?return_to=" + URLEncoder.encode(pageUrl, StandardCharsets.UTF_8) : pageUrl;
+        log("download with the web browser chosen by the user: " + first);
+        open(first);
         startWatching();
         status.setText(waiting("Waiting for the file..."));
 
@@ -572,15 +629,32 @@ public final class BrowserDownload extends WindowAdapter {
                 () -> open(target.getParent().toString())));
         folderRow.setMaximumSize(folderRow.getPreferredSize());
 
-        view("Download with your web browser",
+        List<String> steps = new ArrayList<>();
+        if (signIn) {
+            steps.add("The GitHub sign-in page opens in your web browser. If it doesn't, press"
+                    + " <b>Open GitHub sign-in</b>.");
+            steps.add("Sign in there. If you have no account, click <b>Create an account</b> on that page.");
+        }
+        if (direct) {
+            steps.add((signIn ? "After that, your web browser" : "Your web browser opens and")
+                    + " downloads the file. If it doesn't, press <b>Open download link</b>.");
+        } else {
+            steps.add((signIn ? "After that, the" : "The") + " download page opens in your web browser. If it"
+                    + " doesn't, press <b>Open download page</b>.");
+            steps.add("On that page, click <b>" + FILE_NAME + "</b>.");
+        }
+        steps.add("Wait until your web browser has downloaded it. <b>That's all:</b> the bot finds the file in your"
+                + " Downloads folder and starts by itself.");
+        StringBuilder list = new StringBuilder();
+        for (int i = 0; i < steps.size(); i++)
+            list.append(i > 0 ? "<br><br>" : "").append("<b>").append(i + 1).append(".</b> ").append(steps.get(i));
+
+        JButton page = button(direct ? "Open download link" : "Open download page", openTip(), () -> open(pageUrl));
+        view(signIn ? "Sign in to GitHub and download" : "Download with your web browser",
                 new JComponent[] {
-                        text("<b>1.</b> The download page opens in your web browser. If it doesn't, press"
-                                + " <b>Open download page</b>.<br><br>"
-                                + "<b>2.</b> On that page, click <b>" + FILE_NAME + "</b>.<br><br>"
-                                + "<b>3.</b> Wait until your web browser has downloaded it. <b>That's all:</b> the"
-                                + " bot finds the file in your Downloads folder and starts by itself."),
-                        row(button("Open download page", "Opens the download page in your web browser.",
-                                () -> open(pageUrl))),
+                        text(list.toString()),
+                        signIn ? row(button("Open GitHub sign-in", "Opens the GitHub sign-in page in your web browser.",
+                                () -> open(first)), page) : row(page),
                         text("<br>If your web browser saves files in another folder, move the file into the bot's"
                                 + " lib folder:"),
                         folderRow,
@@ -610,6 +684,10 @@ public final class BrowserDownload extends WindowAdapter {
         if (!done)
             log("download window closed by the user: the bot starts the browser once " + target
                     + " is there (restart the bot to download it again)");
+    }
+
+    private String openTip() {
+        return direct ? "Downloads the file with your web browser." : "Opens the download page in your web browser.";
     }
 
     private static String waiting(String html) {

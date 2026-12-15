@@ -23,8 +23,9 @@ BUILD_BROWSER=false
 DOCKER_BUILD=false
 IN_CONTAINER=false
 RUN_COPY=true
+BROWSER_URL="" # empty: the GitHub release of this version (CMakeLists.txt)
 
-# parse arguments (allows -c, -b and -d in any order)
+# parse arguments (in any order)
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -c)
@@ -43,17 +44,29 @@ while [[ $# -gt 0 ]]; do
             RUN_COPY=false
             shift
             ;;
+        --browser-url)
+            BROWSER_URL="${2:-}"
+            # only characters that need no quoting in CMake, make and C++
+            if [[ ! "$BROWSER_URL" =~ ^https?://[A-Za-z0-9._:-]+/[A-Za-z0-9._~:/?@\&=+,%-]+$ ]]; then
+                echo "❌ --browser-url needs the full URL of the AppImage, e.g."
+                echo "   --browser-url https://example.com/files/darkbot_browser_linux.AppImage"
+                exit 1
+            fi
+            shift 2
+            ;;
         --in-container)
             IN_CONTAINER=true
             shift
             ;;
         *)
-            echo "Usage: $0 [-c] [-b] [-d] [--no-copy]"
+            echo "Usage: $0 [-c] [-b] [-d] [--no-copy] [--browser-url <url>]"
             echo "  -c: Clean build directory (and browser/dist) before building"
             echo "  -b: Build browser component first"
             echo "  -d: Build the native library in Docker (Ubuntu 20.04 toolchain) so it"
             echo "      runs on all common distributions (recommended for release builds)"
             echo "  --no-copy: Don't run copy.sh after the build (e.g. test builds)"
+            echo "  --browser-url <url>: Full URL the bot downloads the browser AppImage from, for a fork"
+            echo "      or your own storage (default: the GitHub release of this version)"
             exit 1
             ;;
     esac
@@ -77,7 +90,8 @@ build_native() {
         -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
         -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden -fvisibility-inlines-hidden" \
         -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden" \
-        -DCMAKE_SHARED_LINKER_FLAGS_RELEASE="-Wl,--gc-sections -Wl,--as-needed -Wl,-O1"
+        -DCMAKE_SHARED_LINKER_FLAGS_RELEASE="-Wl,--gc-sections -Wl,--as-needed -Wl,-O1" \
+        -DBROWSER_DOWNLOAD_URL="$BROWSER_URL" # always given: CMake would keep the last build's URL
     cmake --build "$BUILD_DIR" -j "$(nproc 2>/dev/null || echo 2)"
 }
 
@@ -143,7 +157,7 @@ if [[ "$DOCKER_BUILD" == "true" ]]; then
     # same absolute path inside the container so CMake caches stay valid; run as the
     # current user so build outputs aren't owned by root
     docker run --rm -u "$(id -u):$(id -g)" -v "$RUN_PATH:$RUN_PATH" -w "$RUN_PATH" \
-        "$COMPAT_IMAGE" ./build.sh --in-container
+        "$COMPAT_IMAGE" ./build.sh --in-container ${BROWSER_URL:+--browser-url "$BROWSER_URL"}
 
     mkdir -p "$CLIENT_LIB_DIR"
     cp "$DOCKER_BUILD_DIR/client/libDarkTanos.so" "$CLIENT_LIB_DIR/libDarkTanos.so"
@@ -173,6 +187,11 @@ for lib in "$CLIENT_LIB_DIR/DarkTanos.so"; do
         echo "✅ $lib requires glibc ${required:-?} (portable)"
     fi
 done
+
+if [[ -n "$BROWSER_URL" ]]; then
+    echo "ℹ️  The bot downloads the browser from $BROWSER_URL"
+    echo "   Upload $BROWSER_DIR/dist/darkbot_browser_linux.AppImage of this build there: another file is refused."
+fi
 
 # if a copy script exists, execute it to move artifacts into darkbot/lib
 if [[ "$RUN_COPY" == "false" ]]; then

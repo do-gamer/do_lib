@@ -10,6 +10,9 @@ set(API_VERSION 15)
 # window, client/java/tanos/BrowserDownload.java): <url>/download/v<API_VERSION>/darkbot_browser_linux.AppImage
 set(BROWSER_RELEASES_URL "https://github.com/do-gamer/do_lib/releases" CACHE STRING
     "GitHub releases page the browser AppImage is downloaded from")
+# Full URL of the browser AppImage if it's stored somewhere else (a fork, another storage):
+# build.sh --browser-url. Empty: the release above.
+set(BROWSER_DOWNLOAD_URL "" CACHE STRING "Full URL of the browser AppImage, instead of the GitHub release")
 
 set(CMAKE_CXX_STANDARD 17)
 # Default to an optimized build; previously this unconditionally forced Debug (-O0),

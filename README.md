@@ -51,7 +51,8 @@ What this does:
 6. Runs `./copy.sh` automatically if that file exists and is executable
 
 Flags: `-c` clean build, `-b` build the browser, `-d` portable build in Docker,
-`--no-copy` skip `copy.sh` (e.g. test builds).
+`--no-copy` skip `copy.sh` (e.g. test builds), `--browser-url <url>` download the browser
+from your own URL (see [Browser from your own URL](#browser-from-your-own-url)).
 
 ## DarkBot build requirements
 
@@ -289,6 +290,10 @@ happens in plain words, shows the progress, and has two buttons:
   (`xdg-user-dir DOWNLOAD` and `~/Downloads`): the right file is moved into `lib/` by itself.
   A file copied into `lib/` by hand works too.
 
+GitHub limits downloads without an account (HTTP 429 or 403). The window says so then and offers
+**Sign in to GitHub and download**: it opens GitHub's sign-in page, which leads to the file, with
+step-by-step instructions. This is only for files on github.com.
+
 A file with another SHA256 replaces nothing. The window is the class
 `client/java/tanos/BrowserDownload.java`, compiled at build time and built into
 `DarkTanos.so` (`cmake/embed_class.cmake`); it runs in the bot's JVM, in a class loader of
@@ -301,3 +306,20 @@ breaks every `DarkTanos.so` of that version. A browser change gets a new version
 `DarkTanos.so` you build yourself expects the browser of its own build (Electron builds are
 not byte-identical), so copy that one into `lib/`; the download of a release would not
 match it.
+
+### Browser from your own URL
+
+For a fork, or to keep the AppImage in another storage, give the full URL of the file to the
+build:
+
+```bash
+./build.sh -b -d --browser-url https://example.com/v15/darkbot_browser_linux.AppImage
+```
+
+Then upload `browser/dist/darkbot_browser_linux.AppImage` of that build to this URL. It must be
+a direct link to the file, not to a page. **Download in web browser instead** opens the same
+link; the file is found in the Downloads folder if its name is `darkbot_browser_linux*.AppImage`.
+
+Without `--browser-url` the browser comes from the GitHub release, as described above. The URL
+isn't remembered: give it in every build. A fork that publishes its own GitHub releases the same
+way (tag `v<API_VERSION>`) can change `BROWSER_RELEASES_URL` in `CMakeLists.txt` instead.

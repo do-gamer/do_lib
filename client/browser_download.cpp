@@ -167,11 +167,18 @@ void browser_download::Request(const std::string &target, bool missing)
     if (!env || !define_class(env))
         return;
 
+    // The release of this version, or the file's own URL (build.sh --browser-url): no page then
+    std::string url = BROWSER_DOWNLOAD_URL;
+    std::string page;
+    if (url.empty())
+    {
+        url = release_url("download/") + "/" + FILE_NAME;
+        page = release_url("tag/");
+    }
     // TANOS_BROWSER_URL: another source for the file (mirror, tests); it's verified the same way
     const char *url_override = getenv("TANOS_BROWSER_URL");
-    std::string url = url_override && *url_override
-        ? url_override : release_url("download/") + "/" + FILE_NAME;
-    std::string page = release_url("tag/");
+    if (url_override && *url_override)
+        url = url_override;
     std::string version = utils::format("v{}", API_VERSION);
 
     jmethodID start = env->GetStaticMethodID(g_class, "start",
