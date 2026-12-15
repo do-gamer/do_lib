@@ -23,6 +23,11 @@ the bot client preloads the same file into the browser (`LD_PRELOAD`), where its
 interposer are exported (`client/exports.map`); the bot client is created in `JNI_OnLoad`,
 so nothing of it runs in the browser's processes.
 
+do_lib also fixes how flash draws textures with alpha (DXT5) in this browser: flash looks for
+the GL extension `GL_CHROMIUM_texture_compression_dxt5`, which Chromium renamed to
+`GL_ANGLE_texture_compression_dxt5`. Without the fix the glows of boxes and other effects show
+up as rectangles and stray bars. The plugin file itself stays unmodified.
+
 ## Prerequisites (Linux)
 
 - `cmake` and a C++ toolchain (`gcc/g++`, `make`)

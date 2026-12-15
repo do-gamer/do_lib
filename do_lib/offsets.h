@@ -17,6 +17,9 @@ namespace offsets
     static const std::ptrdiff_t mouse_press          = 0x7306e0;
     static const std::ptrdiff_t get_method_sig       = 0x314430;
 
+    // "GL_CHROMIUM_texture_compression_dxt5" in .rodata, the only copy
+    static const std::ptrdiff_t dxt5_extension_name  = 0xe88b18;
+
     // MMgc
     static const std::ptrdiff_t gcheap_instance_got  = 0x13d0800; // GOT slot holding &GCHeap::instance
     static const std::ptrdiff_t gcheap_num_alloc     = 0x5360;    // GCHeap::totalNumAlloc, blocks in use (4 KiB)

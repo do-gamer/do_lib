@@ -1,5 +1,7 @@
 #include "flash_stuff.h"
 #include <subhook/subhook.h>
+#include <cerrno>
+#include <sys/mman.h>
 
 #include "memory.h"
 #include "utils.h"
@@ -177,6 +179,38 @@ avm::MethodSignature *flash_stuff::get_method_signature(avm::MethodInfo *mi)
     return get_method_signature_f(mi);
 }
 
+// Flash uses DXT5 textures (ATF "compressedAlpha") only if the browser's GL has the extension
+// GL_CHROMIUM_texture_compression_dxt5. Chromium renamed it to GL_ANGLE_texture_compression_dxt5,
+// so flash takes its fallback, which reads the alpha from a second texture unit that nobody
+// sets: the alpha of a DXT5 texture is then whatever another object left there (glows as
+// rectangles, stray bars, e.g. the boxes' effects). Make flash look for the new name; it
+// reads the string when it creates a GL context, long after it was loaded.
+static void fix_dxt5_extension_name(uintptr_t base)
+{
+    static const char old_name[] = "GL_CHROMIUM_texture_compression_dxt5";
+    static const char new_name[] = "GL_ANGLE_texture_compression_dxt5";
+    static_assert(sizeof(new_name) <= sizeof(old_name), "the new name must fit in place");
+
+    auto *name = reinterpret_cast<char *>(base + offsets::dxt5_extension_name);
+    if (memcmp(name, old_name, sizeof(old_name)) != 0)
+    {
+        utils::log("[!] DXT5 extension name not found, textures with alpha may be drawn wrong\n");
+        return;
+    }
+
+    const uintptr_t page_size = sysconf(_SC_PAGESIZE);
+    const uintptr_t start = reinterpret_cast<uintptr_t>(name) & ~(page_size - 1);
+    const size_t size = reinterpret_cast<uintptr_t>(name) + sizeof(new_name) - start;
+
+    if (mprotect(reinterpret_cast<void *>(start), size, PROT_READ | PROT_WRITE) != 0)
+    {
+        utils::log("[!] Failed to fix the DXT5 extension name: {}\n", strerror(errno));
+        return;
+    }
+    memcpy(name, new_name, sizeof(new_name));
+    mprotect(reinterpret_cast<void *>(start), size, PROT_READ | PROT_EXEC); // as it was mapped
+}
+
 // all hooks installed in this process
 static bool g_installed = false;
 
@@ -202,6 +236,8 @@ bool flash_stuff::install()
         utils::log("[!] Failed to find flash lib\n");
         return false;
     }
+
+    fix_dxt5_extension_name(base);
 
     // function pointers first: the hooks can trigger Darkorbit::install(), which uses them
     getproperty_f           = reinterpret_cast<getproperty_t>(base + offsets::getproperty);
