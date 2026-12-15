@@ -35,11 +35,6 @@ if(NOT _browser_appimage_sha256_len EQUAL 64)
     message(FATAL_ERROR "SHA256 output for ${BROWSER_APPIMAGE_PATH} is invalid: ${BROWSER_APPIMAGE_SHA256}")
 endif()
 
-# Releases the browser is downloaded from when lib/ has none or another version (the download
-# window, java/tanos/BrowserDownload.java): <url>/download/v<API_VERSION>/darkbot_browser_linux.AppImage
-set(BROWSER_RELEASES_URL "https://github.com/do-gamer/do_lib/releases" CACHE STRING
-    "GitHub releases page the browser AppImage is downloaded from")
-
 # The download window runs in the bot's JVM: compiled for the bot's Java version, and its class
 # file built into the library (defined in the JVM by browser_download.cpp).
 find_package(Java 11 REQUIRED COMPONENTS Development)

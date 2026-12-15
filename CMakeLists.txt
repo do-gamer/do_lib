@@ -6,6 +6,11 @@ project (DarkTanos)
 # build.sh -b sets the browser's version (browser/package.json, package-lock.json) to 1.0.<API_VERSION>
 set(API_VERSION 15)
 
+# Releases the browser is downloaded from when lib/ has none or another version (the download
+# window, client/java/tanos/BrowserDownload.java): <url>/download/v<API_VERSION>/darkbot_browser_linux.AppImage
+set(BROWSER_RELEASES_URL "https://github.com/do-gamer/do_lib/releases" CACHE STRING
+    "GitHub releases page the browser AppImage is downloaded from")
+
 set(CMAKE_CXX_STANDARD 17)
 # Default to an optimized build; previously this unconditionally forced Debug (-O0),
 # silently overriding -DCMAKE_BUILD_TYPE=Release passed by build.sh.
