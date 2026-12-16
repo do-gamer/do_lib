@@ -291,10 +291,10 @@ bot's calls (move, select, ...) run on a 20 ms Flash timer between the frames in
 for the next one. Below 15 FPS the game's own check for a slow computer is skipped: it would
 lower the graphics quality and open a help window.
 
-Ships move on the map once per frame, for the bot too. At 10 FPS and less the bot gets their
-speed wrong, at 1 FPS a moving ship looks like a standing one most of the time. That's why a
-hidden window doesn't go lower (`HIDDEN_MAX_FPS` in `client/bot_client.cpp`), and why a limit
-below 15 isn't a good one for the bot.
+Ships move on the map once per frame, for the bot too: at 10 FPS and less it works with old
+positions and can get speeds wrong. That's why a hidden window doesn't go lower by itself
+(`HIDDEN_MAX_FPS` in `client/bot_client.cpp`). A lower "Max FPS in-game" saves more CPU and
+applies to the hidden window too.
 
 The Tanos log has a line for every change:
 

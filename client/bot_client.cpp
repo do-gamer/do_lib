@@ -58,9 +58,9 @@ namespace
     constexpr uint64_t BROWSER_FILE_POLL_MS = 2'000;
     // Don't rescan /proc for the flash process more often than this.
     constexpr uint64_t FLASH_SCAN_INTERVAL_MS = 500;
-    // Frame rate of the game while nobody sees it. Not lower: ships move once per frame, and the
-    // bot's LocationInfo gets their speed wrong with 100 ms and more between the frames (at 1 FPS
-    // a moving ship looks like a standing one most of the time).
+    // Frame rate of the game while nobody sees it. Not lower for everyone: ships move once per
+    // frame, so with 100 ms and more between the frames the bot works with old positions and gets
+    // speeds wrong (an hour of farming at 1 FPS: same rewards, twice the "Out of range").
     constexpr int HIDDEN_MAX_FPS = 15;
     // Check this often that the hidden browser window is still hidden.
     constexpr uint64_t HIDDEN_CHECK_INTERVAL_MS = 1'000;

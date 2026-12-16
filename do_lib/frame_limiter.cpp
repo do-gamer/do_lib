@@ -16,6 +16,12 @@ static constexpr uint32_t FPS_CHECK_MIN = 15;
 // The bot's calls run this often between the frames
 static constexpr double PUMP_INTERVAL_MS = 20;
 
+// Flash may keep a rate with less precision than a double
+static bool same_rate(double a, double b)
+{
+    return std::fabs(a - b) < 0.01;
+}
+
 static avm::ScriptObject *atom_object(Atom a)
 {
     return (a & 7) == 1 ? reinterpret_cast<avm::ScriptObject *>(a & ~Atom(7)) : nullptr;
@@ -82,12 +88,12 @@ void FrameLimiter::update(uint32_t limit)
 
     // A rate that isn't ours was set by the game. Ours can come back after the limit is off: Flex
     // read it before building a window.
-    const bool ours = m_set_rate && rate == m_set_rate;
+    const bool ours = m_set_rate && same_rate(rate, m_set_rate);
     if (!ours)
         m_game_rate = rate;
     const double want = limit || ours ? std::floor(limit ? std::min<double>(limit, m_game_rate) : m_game_rate) : rate;
 
-    if (want != rate)
+    if (!same_rate(want, rate))
     {
         avm::ScriptObject *stage = atom_object(flash_stuff::get_property(m_app, m_stage_mn));
         if (!stage)
@@ -95,7 +101,7 @@ void FrameLimiter::update(uint32_t limit)
         flash_stuff::set_property(stage, m_rate_mn, (static_cast<Atom>(want) << 3) | 6);
         if (!m_game.m_installed || !read_rate(&rate))
             return;
-        if (rate != want)
+        if (!same_rate(rate, want))
         {
             fail("stage.frameRate doesn't change");
             return;
