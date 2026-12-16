@@ -47,19 +47,6 @@ static inline avm::ScriptObject *this_object(uintptr_t *argv)
     return avm::remove_kind(reinterpret_cast<avm::ScriptObject *>(argv[0]));
 }
 
-// vtable index of a method of Flash's own classes by name (0: none). Calling methods instead
-// of reading properties: a wrong name can't make the VM throw through our frames.
-static uint32_t vtable_method_index(avm::VTable *vtable, const std::string &name)
-{
-    auto methods = vtable->get_methods();
-    for (uint32_t i = 0; i < methods.size(); i++)
-    {
-        if (methods[i] && methods[i]->method_info && methods[i]->method_info->name() == name)
-            return i;
-    }
-    return 0;
-}
-
 // vtable index of a method a class declares: found in the declaring class' own vtable (base
 // of this one), subclasses keep the index (an override takes the same slot). 0: none.
 static uint32_t declared_method_index(avm::VTable *vtable, const GameLayout::Binding &method)
@@ -87,19 +74,6 @@ static bool derives_from(avm::Traits *traits, avm::Traits *base)
             return true;
     }
     return false;
-}
-
-// QName (flag 0x02 only: no ATTR, RTNS, RTNAME, NSSET) in the public namespace of a package
-static avm::Multiname *public_qname(avm::PoolObject *pool, const std::string &uri, const std::string &name)
-{
-    for (uintptr_t i = 0; i < pool->precomp_mn_size; i++)
-    {
-        avm::Multiname *mn = pool->get_multiname(i);
-        if (mn && (mn->flags & 0x1f) == 0x02 && mn->ns && mn->ns->type() == avm::Namespace::NS_Public
-            && mn->get_name() == name && mn->ns->get_uri() == uri)
-            return mn;
-    }
-    return nullptr;
 }
 
 // What the cleaner uses from the game: found by name, or by structure where the client lacks the
@@ -389,6 +363,9 @@ static const GameLayout::Spec SPECS[] = {
     { "Proxy", "data", GameLayout::FIELD, false, 0xa9056e4ec51d71ea, 0 },
     { "DefaultFinisher", nullptr, GameLayout::CLASS, false, 0xf305cff81a240322, 0 },
     { "FileCollectionFinisher", "_data", GameLayout::FIELD, false, 0xd71d2998a826079b, 0 },
+    // the frame limiter's (frame_limiter.cpp)
+    { "Profiler", nullptr, GameLayout::CLASS, false, 0x57b147dd65db3b7f, 0 },
+    { "Profiler", "updateTimer", GameLayout::METHOD, false, 0x57b147dd65db3b7f, 3 },
 };
 
 // ---- common ----
@@ -715,7 +692,7 @@ uint32_t LeakCleaner::method_of(avm::ScriptObject *obj, const char *name)
                 index = declared_method_index(obj->vtable, *b);
         }
         else
-            index = vtable_method_index(obj->vtable, name);   // Flash's own (removeEventListener)
+            index = obj->vtable->method_index(name);   // Flash's own (removeEventListener)
         it = m_method_indices.emplace(key, index).first;
     }
     return it->second;
@@ -896,7 +873,7 @@ bool LeakCleaner::resolve_tooltips()
         utils::log("[cleaner: tooltips] not cleaned: sticky tooltips of video windows (classes not found)\n");
 
     // DisplayObject.stage, read only on hook targets (InteractiveObjects, never anything else)
-    avm::Multiname *stage_mn = public_qname(m_game.m_const_pool, "", "stage");
+    avm::Multiname *stage_mn = m_game.m_const_pool->find_public("", "stage");
     if (!stage_mn)
         return disable(TOOLTIPS, "public 'stage' name not found");
 
@@ -2952,8 +2929,8 @@ bool LeakCleaner::resolve_lists()
     if (!ivtable || !slot_name(cls, "repositoryInstances") || !m_layout.member(ivtable->traits, "_instances", GameLayout::FIELD))
         return disable(LISTS, "UIInstanceRepository members not found");
     // DisplayObject.stage and .name, read only on the repository's components
-    f.stage_mn = public_qname(m_game.m_const_pool, "", "stage");
-    f.name_mn = public_qname(m_game.m_const_pool, "", "name");
+    f.stage_mn = m_game.m_const_pool->find_public("", "stage");
+    f.name_mn = m_game.m_const_pool->find_public("", "name");
     if (!f.stage_mn || !f.name_mn)
         return disable(LISTS, "public 'stage' or 'name' not found");
     f.repository_class = cls;
@@ -3156,7 +3133,7 @@ bool LeakCleaner::hook_log_mediators(const char **why)
         return false;
     }
     // the map's keys are public names: any public QName, given the mediator's name
-    m_public_mn = public_qname(m_game.m_const_pool, "", "name");
+    m_public_mn = m_game.m_const_pool->find_public("", "name");
     if (!m_public_mn)
     {
         *why = "public 'name' not found";
@@ -3435,26 +3412,10 @@ bool LeakCleaner::resolve_sounds()
     if (!(f.remove_index = method_of(audio, "removeLoop")))   // static
         return disable(SOUNDS, "AudioManager.removeLoop not found");
     // SoundChannel.position, read only on SoundChannels
-    if (!(f.position_mn = public_qname(m_game.m_const_pool, "", "position")))
+    if (!(f.position_mn = m_game.m_const_pool->find_public("", "position")))
         return disable(SOUNDS, "public 'position' not found");
     f.audio = audio;
     return ready(SOUNDS);
-}
-
-// a Number or int atom as a double (false: neither)
-static bool number_of(Atom a, double *out)
-{
-    if ((a & 7) == 7 && (a & ~Atom(7)))   // kDoubleType
-    {
-        *out = *reinterpret_cast<const double *>(a & ~Atom(7));
-        return true;
-    }
-    if ((a & 7) == 6)                     // kIntptrType
-    {
-        *out = double(intptr_t(a) >> 3);
-        return true;
-    }
-    return false;
 }
 
 // The channels of finished sounds out of AudioManager.currentlyPlayingStackingSounds: those whose
@@ -3484,7 +3445,7 @@ void LeakCleaner::prune_sounds()
             f.channel_traits = t;
         }
         double position = 0;
-        if (!number_of(flash_stuff::get_property(channel, f.position_mn), &position))
+        if (!avm::number_of(flash_stuff::get_property(channel, f.position_mn), &position))
             continue;
         auto last = f.positions.find(channel);
         if (last != f.positions.end() && last->second == position && finished.size() < 1000)

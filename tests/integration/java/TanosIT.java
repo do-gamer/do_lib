@@ -67,6 +67,28 @@ public class TanosIT {
                 .mapToLong(ProcessHandle::pid).max().orElse(-1);
     }
 
+    /** Waits until the flash process is told this frame rate limit, and checks that it stays. */
+    static boolean gameMaxFps(int fps) throws Exception {
+        boolean ok = waitFor(() -> tanos.isValid() && sharedMaxFps() == fps, 5_000) >= 0;
+        for (int i = 0; ok && i < 15; i++) {
+            Thread.sleep(100);
+            ok = tanos.isValid() && sharedMaxFps() == fps;
+        }
+        return ok;
+    }
+
+    /** max_fps in the shared memory of the flash process (tools/flash_ipc.h), -1: can't read it. */
+    static int sharedMaxFps() {
+        String code = "import ctypes as c; l = c.CDLL(None); l.shmat.restype = c.c_void_p; l.shmat.argtypes = [c.c_int, c.c_void_p, c.c_int]; "
+                + "print(c.c_uint32.from_address(l.shmat(l.shmget(" + flashPid() + ", 0, 0), None, 0o10000) + 28).value)";
+        try {
+            Process p = new ProcessBuilder("python3", "-c", code).start();
+            return Integer.parseInt(new String(p.getInputStream().readAllBytes()).trim());
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
     /** Open descriptors grouped by kind (socket, pipe, file path, ...), to locate leaks. */
     static String fdKinds() {
         java.util.Map<String, Integer> kinds = new java.util.TreeMap<>();
@@ -501,6 +523,29 @@ public class TanosIT {
 
         result("cpu_usage", String.format("%.1f", tanos.getCpuUsage()));
         result("memory_usage_mb", tanos.getMemoryUsage());
+
+        // --- frame rate limit: the bot's setting, a low one while the window is hidden ---
+        // with a game installed, the made-up addresses above have crashed flash: wait for the new one
+        if (waitFor(() -> tanos.isValid() && sharedMaxFps() >= 0, 8_000) < 0) {
+            result("frame_rate_limit", "not checked: no game installed (TEST_SWF)");
+            tanos.setMaxFps(30);
+            tanos.setVisible(false);
+            check(tanos.isValid(), "setMaxFps() and a hidden window without a game: still valid");
+            tanos.setVisible(true);
+            tanos.setMaxFps(0);
+        } else {
+            check(gameMaxFps(0), "no frame rate limit by default");
+            tanos.setMaxFps(30);
+            check(gameMaxFps(30), "setMaxFps(30) reaches the flash process");
+            tanos.setVisible(false);
+            check(gameMaxFps(15), "hidden window: 15 FPS");
+            tanos.setMaxFps(5);
+            check(gameMaxFps(5), "hidden window: the bot's own limit when it's lower");
+            tanos.setMaxFps(0);
+            check(gameMaxFps(15), "hidden window: 15 FPS without a limit of the bot");
+            tanos.setVisible(true);
+            check(gameMaxFps(0), "window shown: no limit again");
+        }
 
         // --- health check & recovery ---
         long oldFlash = flashPid();

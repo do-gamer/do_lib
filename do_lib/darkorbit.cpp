@@ -251,16 +251,33 @@ bool Darkorbit::post_async(std::function<uintptr_t()> f)
     }).valid();
 }
 
-void Darkorbit::handle_async_calls(avm::MethodEnv *env, uint32_t argc, uintptr_t *argv)
+void Darkorbit::on_frame()
 {
+    m_last_frame_ms = flash_ipc::now_ms();
     m_ipc.Heartbeat();
 
-    // the game's own leaks (leak_cleaner.h). They call into the VM: a collection may free
-    // hooked code meanwhile (free_chunk -> uninstall)
+    // the game's own leaks (leak_cleaner.h), then the frame rate limit (frame_limiter.h). They call
+    // into the VM: a collection may free hooked code meanwhile (free_chunk -> uninstall)
     m_cleaner.tick();
     if (!m_installed)
         return;
+    m_frame_limiter.update(m_ipc.MaxFps());
+    if (!m_installed)
+        return;
+    run_pending_calls();
+}
 
+// Not the place to change the frame rate: no game code is running in a timer's own tick, and the
+// setter of stage.frameRate throws there (through our hook, which is lost then).
+void Darkorbit::on_pump()
+{
+    if (flash_ipc::now_ms() - m_last_frame_ms < MAX_FRAME_GAP_MS)
+        m_ipc.Heartbeat();
+    run_pending_calls();
+}
+
+void Darkorbit::run_pending_calls()
+{
     // Run the tasks outside the lock: they call into the VM, which may re-enter us
     // (GC -> free_chunk -> uninstall) and the ipc thread must be able to queue meanwhile.
     std::vector<std::packaged_task<uintptr_t()>> tasks;
@@ -511,6 +528,7 @@ bool Darkorbit::install(uintptr_t main_app_address)
     m_main            = memory::read<avm::ScriptObject *>(main_app_address + 0x540);
     m_gc              = avm::get_block_header(m_main)->gc;
     m_cleaner.reset();                // a new game: resolve the leak cleaner's parts again
+    m_frame_limiter.reset(reinterpret_cast<avm::ScriptObject *>(main_app_address));
     m_screen_manager  = m_main->get_at<avm::ScriptObject *>(0x1f8);
     m_gui_manager     = m_main->get_at<avm::ScriptObject *>(0x200);
     m_event_manager   = m_screen_manager->get_at<avm::ScriptObject *>(0xc8);
@@ -553,9 +571,8 @@ bool Darkorbit::install(uintptr_t main_app_address)
 
     if (auto timer_method = m_screen_manager->vtable->methods[34]->method_info)
     {
-        using namespace std::placeholders;
         utils::log("[+] Found gui timer method at {x}\n", reinterpret_cast<uintptr_t>(timer_method));
-        hook_flash_function(timer_method, std::bind(&Darkorbit::handle_async_calls, this, _1, _2, _3));
+        hook_flash_function(timer_method, [this](avm::MethodEnv *, uint32_t, uintptr_t *) { on_frame(); });
     }
     else
     {
@@ -601,6 +618,7 @@ bool Darkorbit::uninstall()
 
     m_refine_multiname = 0;
     m_item_prop_mn = 0;
+    m_frame_limiter.reset();
 
     // Drop queued tasks: waiting ipc requests are released immediately (broken_promise).
     // The ipc thread itself keeps running and answers NOT_READY until the next install.

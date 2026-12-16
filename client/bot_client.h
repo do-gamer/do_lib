@@ -51,6 +51,9 @@ public:
     bool SendBrowserCommand(const std::string &cmd, std::initializer_list<JsonParam> params = {}, int ack_timeout_ms = 0,
                             std::string *reply = nullptr);
     void ToggleBrowserVisibility(bool visible);
+    // Frame rate limit of the game, 0: none. While the browser window is hidden the game runs at
+    // HIDDEN_MAX_FPS (or at this limit if it's lower).
+    void SetMaxFps(int fps) { m_max_fps = fps > 0 ? fps : 0; }
 
     // returns true if the command was successfully processed by flash
     bool SendFlashCommand(const flash_ipc::Message &message, flash_ipc::Message *response = nullptr);
@@ -156,6 +159,11 @@ private:
     std::mutex m_paste_mutex;
     std::queue<std::tuple<std::vector<uint64_t>, std::string, std::vector<uint64_t>>> m_paste_queue;
     std::atomic<bool> m_paste_worker_running{false};
+
+    std::atomic<int> m_max_fps { 0 };               // the bot's setting, 0: none
+    std::atomic<bool> m_browser_hidden { false };
+    uint64_t m_hidden_check_ms = 0;
+    int max_fps();
 
     std::atomic<bool> m_last_valid { false };
     bool check_valid();

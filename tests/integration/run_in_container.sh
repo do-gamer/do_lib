@@ -65,7 +65,7 @@ echo "RESULT shm_segments_leaked $(( $(ipcs -m | grep -c '^0x') - shm_before ))"
 echo "RESULT semaphores_leaked $(( $(ipcs -s | grep -c '^0x') - sem_before ))"
 echo "--- lib log (filtered)"
 echo "RESULT do_lib_hooks_installed $(grep -h 'Flash hooks installed' logs/*.log 2>/dev/null | wc -l)"
-grep -hE "Plugin crashed|stopped after refresh|Uninstalling|\[\+\]|\[-\]|Flash hooks|trampolines|\[debug\]|extract-and-run|restarting|Flash\] found|FlashIpc|BrowserScale|exited|killed by|Failed|failed|!" logs/*.log 2>/dev/null | sed -E 's/^\[[^]]+\] //' | sort | uniq -c | sort -rn | head -40
+grep -hE "Plugin crashed|stopped after refresh|Uninstalling|\[\+\]|\[-\]|Flash hooks|\[fps\]|trampolines|\[debug\]|extract-and-run|restarting|Flash\] found|FlashIpc|BrowserScale|exited|killed by|Failed|failed|!" logs/*.log 2>/dev/null | sed -E 's/^\[[^]]+\] //' | sort | uniq -c | sort -rn | head -40
 
 echo "--- browser log (filtered)"
 grep -hE "\[browser\]" logs/*.log 2>/dev/null | grep -vE "IPC server listening|Socket closed" | sed -E 's/^\[[^]]+\] //' | sort | uniq -c | sort -rn | head -15

@@ -279,6 +279,33 @@ the names (tests the structure lookup).
 Leftover shared memory segments from older versions (killed flash processes) can be
 listed with `ipcs -m` (1024 byte segments with `nattch 0`) and removed with `ipcrm -m <id>`.
 
+## Frame rate limit
+
+The fewer frames the game draws, the less CPU it takes. The limit is the bot's "Max FPS in-game"
+setting; while the bot hides the browser window the game runs at 15 FPS, or at the bot's limit
+if that is lower. Once the window is shown again, so is the normal rate.
+
+do_lib (`do_lib/frame_limiter.cpp`) sets Flash's own `stage.frameRate`. Flash's timers and
+sockets don't depend on it, so the game keeps answering the server as before. Below 50 FPS the
+bot's calls (move, select, ...) run on a 20 ms Flash timer between the frames instead of waiting
+for the next one. Below 15 FPS the game's own check for a slow computer is skipped: it would
+lower the graphics quality and open a help window.
+
+Ships move on the map once per frame, for the bot too. At 10 FPS and less the bot gets their
+speed wrong, at 1 FPS a moving ship looks like a standing one most of the time. That's why a
+hidden window doesn't go lower (`HIDDEN_MAX_FPS` in `client/bot_client.cpp`), and why a limit
+below 15 isn't a good one for the bot.
+
+The Tanos log has a line for every change:
+
+```
+[fps] limited to 15 FPS
+[fps] no limit, 60 FPS
+```
+
+If a game update breaks it, the log says `[fps] can't limit the frame rate: <reason>` and the
+game runs at its own rate.
+
 ## Browser download
 
 `DarkTanos.so` has the SHA256 of the browser it was built with (`browser/dist/` at build

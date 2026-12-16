@@ -49,6 +49,14 @@ JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_setMinimized
 
 /*
  * Class:     eu_darkbot_api_DarkTanos
+ * Method:    setMaxFps
+ * Signature: (I)V
+ */
+JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_setMaxFps
+  (JNIEnv *, jobject, jint);
+
+/*
+ * Class:     eu_darkbot_api_DarkTanos
  * Method:    reload
  * Signature: ()V
  */

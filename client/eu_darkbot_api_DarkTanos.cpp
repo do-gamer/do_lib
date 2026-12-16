@@ -126,6 +126,12 @@ JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_setMinimized
     client().ToggleBrowserVisibility(!jv);
 }
 
+JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_setMaxFps
+  (JNIEnv *, jobject, jint jfps)
+{
+    client().SetMaxFps(jfps);
+}
+
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_reload
   (JNIEnv *, jobject)
 {

@@ -36,6 +36,8 @@ public:
     // meanwhile (free_chunk), the caller must check that afterwards.
     void tick();
 
+    friend class FrameLimiter;   // uses the lookups and hooks below
+
 private:
     enum Part
     {

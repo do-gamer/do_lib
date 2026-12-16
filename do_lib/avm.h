@@ -343,6 +343,19 @@ namespace avm
             return nullptr;
         }
 
+        // The QName (flag 0x02 only: no ATTR, RTNS, RTNAME, NSSET) in the public namespace of a package
+        Multiname *find_public(const std::string &uri, const std::string &name)
+        {
+            for (uintptr_t i = 0; i < precomp_mn_size; i++)
+            {
+                Multiname *mn = get_multiname(i);
+                if (mn && (mn->flags & 0x1f) == 0x02 && mn->ns && mn->ns->type() == Namespace::NS_Public
+                    && mn->get_name() == name && mn->ns->get_uri() == uri)
+                    return mn;
+            }
+            return nullptr;
+        }
+
         std::string get_method_name(uint32_t method_index)
         {
             int32_t name_index = method_name_indices[1 + method_index];
@@ -647,6 +660,19 @@ namespace avm
 
             return result;
         }
+
+        // Index of a method of Flash's own classes by name (0: none). Calling methods instead of
+        // reading properties: a wrong name can't make the VM throw through our frames.
+        uint32_t method_index(const std::string &name)
+        {
+            auto all = get_methods();
+            for (uint32_t i = 0; i < all.size(); i++)
+            {
+                if (all[i] && all[i]->method_info && all[i]->method_info->name() == name)
+                    return i;
+            }
+            return 0;
+        }
     };
 
     struct ScriptObject
@@ -796,6 +822,22 @@ namespace avm
     inline static T remove_kind(T val)
     {
         return T(reinterpret_cast<uintptr_t>(val) & ~7);
+    }
+
+    // a Number or int atom as a double (false: neither)
+    inline bool number_of(Atom a, double *out)
+    {
+        if ((a & 7) == 7 && (a & ~Atom(7)))   // kDoubleType
+        {
+            *out = *reinterpret_cast<const double *>(a & ~Atom(7));
+            return true;
+        }
+        if ((a & 7) == 6)                     // kIntptrType
+        {
+            *out = double(intptr_t(a) >> 3);
+            return true;
+        }
+        return false;
     }
 };
 
