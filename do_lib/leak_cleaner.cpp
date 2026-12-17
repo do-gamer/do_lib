@@ -26,7 +26,7 @@ const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
     { "countdowns", "stopped", "countdowns of dropped assembly recipes and boosters, replaced countdown intervals, removed timer icons" },
     { "lists",     "cleared",  "stale UI registry entries (renamed components of discarded windows)" },
     { "news",      "rebuilt",  "command center news lists (dropped the duplicates)" },
-    { "features",  "removed",  "duplicate space search listeners of the features menu (one per revive)" },
+    { "features",  "removed",  "what every revive adds again: space search listeners of the features menu, battle pass quests, reward pictures and their slide shows" },
     { "logs",      "released", "old gate builder log lines, duplicate log window mediators (their window listeners), skipped Kronos text updates" },
     { "tweens",    "unlinked", "finished tweens, looping timelines of disposed 2D map assets and map background views" },
     { "downloads", "cleared",  "download try counters and lazy loader entries after successful downloads, disposed downloads in the unload list" },
@@ -311,6 +311,17 @@ static const GameLayout::Spec SPECS[] = {
     { "TabSpaceSearchRewardsData", "changed", GameLayout::FIELD, false, 0x341b949384938a74, 0 },
     { "SpaceSearchUIData", nullptr, GameLayout::CLASS, false, 0xa7101321443970a7, 0 },
     { "SpaceSearchUIData", "changed", GameLayout::FIELD, false, 0xa7101321443970a7, 6 },
+    { "BattlePassUIData", nullptr, GameLayout::CLASS, false, 0xf08bf116f651fcd6, 0 },
+    { "BattlePassUIData", "updateInfo", GameLayout::METHOD, false, 0xf08bf116f651fcd6, 1 },
+    { "BattlePassUIData", "_objectives", GameLayout::FIELD, false, 0xf08bf116f651fcd6, 2 },
+    { "BattlePassExchangeDataAssigner", nullptr, GameLayout::CLASS, false, 0xc45a59326b88560a, 0 },
+    { "BattlePassExchangeDataAssigner", "loadSingleRewardImage", GameLayout::METHOD, false, 0xc45a59326b88560a, 1 },
+    { "BattlePassExchangeDataAssigner", "loadMultipleRewardImage", GameLayout::METHOD, false, 0xc45a59326b88560a, 2 },
+    { "BattlePassExchangeDataAssigner", "_rewardImg", GameLayout::FIELD, false, 0xc45a59326b88560a, 0 },
+    { "ItemLoader", nullptr, GameLayout::CLASS, false, 0xf78853f7a84b5d34, 0 },
+    { "ItemPackageLoader", nullptr, GameLayout::CLASS, false, 0x1be45dd557c08536, 0 },
+    { "ImageSlideShow", nullptr, GameLayout::CLASS, false, 0x62f13539d5401143, 0 },
+    { "ImageSlideShow", "handlePlaybackTimeCompleteEvent", GameLayout::METHOD, false, 0x62f13539d5401143, 8 },
     { "DamageEffect2D", nullptr, GameLayout::CLASS, false, 0x555c57d07540a689, 0 },
     { "DamageEffect2D", "shipDamageLookUp", GameLayout::FIELD, true, 0x798d5156f4cdd91c, 0 },
     { "DictionaryExtensions", nullptr, GameLayout::CLASS, true, 0x0bb1524f69c619a4, 0 },
@@ -3037,31 +3048,180 @@ bool LeakCleaner::resolve_news()
 
 // ---- features ----
 
+// The features menu's listeners, the battle pass quests, its reward pictures and their slide shows:
+// each one is cleaned without the others
 bool LeakCleaner::resolve_features()
 {
     const char *why = nullptr;
-    avm::VTable *command = instance_vtable("FeatureInitCommand", &why);
+    const bool listeners = hook_feature_listeners(&why);
+    if (!listeners)
+        utils::log("[cleaner: features] not cleaned: space search listeners ({})\n", why);
+    const bool quests = hook_battle_pass_quests(&why);
+    if (!quests)
+        utils::log("[cleaner: features] not cleaned: battle pass quests ({})\n", why);
+    const bool pictures = hook_reward_pictures(&why);
+    if (!pictures)
+        utils::log("[cleaner: features] not cleaned: battle pass reward pictures ({})\n", why);
+    return listeners || quests || pictures
+               ? ready(FEATURES)
+               : disable(FEATURES, "none of FeatureInitCommand, BattlePassUIData, BattlePassExchangeDataAssigner found");
+}
+
+bool LeakCleaner::hook_feature_listeners(const char **why)
+{
+    avm::VTable *command = instance_vtable("FeatureInitCommand", why);
     if (!command)
-        return disable(FEATURES, why);
+        return false;
     for (const char *field : { "spaceSearchMissionsData", "spaceSearchRewardsData", "spaceSearchUIData" })
     {
         if (!m_layout.member(command->traits, field, GameLayout::FIELD))
-            return disable(FEATURES, "FeatureInitCommand fields not found");
+        {
+            *why = "FeatureInitCommand fields not found";
+            return false;
+        }
     }
     for (const char *data : { "TabSpaceSearchMissionsData", "TabSpaceSearchRewardsData", "SpaceSearchUIData" })
     {
         const auto &classes = m_layout.classes(data);
         if (classes.size() != 1 || !m_layout.member(classes[0], "changed", GameLayout::FIELD))
-            return disable(FEATURES, "space search data classes not found");
+        {
+            *why = "space search data classes not found";
+            return false;
+        }
     }
-    avm::MethodEnv *env = hookable(command, "onSpaceSearchChanged", &why);   // private
+    avm::MethodEnv *env = hookable(command, "onSpaceSearchChanged", why);   // private
     if (!env)
-        return disable(FEATURES, why);
+        return false;
     hook_before(env, [this](avm::ScriptObject *command, uint32_t, uintptr_t *)
     {
         drop_duplicate_feature_listeners(command);
     });
-    return ready(FEATURES);
+    return true;
+}
+
+bool LeakCleaner::hook_battle_pass_quests(const char **why)
+{
+    avm::VTable *data = instance_vtable("BattlePassUIData", why);
+    if (!data)
+        return false;
+    if (!m_layout.member(data->traits, "_objectives", GameLayout::FIELD))
+    {
+        *why = "BattlePassUIData._objectives not found";
+        return false;
+    }
+    // Vector.length, set only on a Vector
+    if (!(m_features.length_mn = m_game.m_const_pool->find_public("", "length")))
+    {
+        *why = "public 'length' not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(data, "updateInfo", why);
+    if (!env)
+        return false;
+    hook_before(env, [this](avm::ScriptObject *data, uint32_t, uintptr_t *) { clear_battle_pass_quests(data); });
+    return true;
+}
+
+// Runs before BattlePassUIData.updateInfo(): it parses every quest of the battle pass again and
+// adds them to _objectives. The old ones have no row any more: the proxy made new ones before.
+void LeakCleaner::clear_battle_pass_quests(avm::ScriptObject *data)
+{
+    if (!active(FEATURES) || !ours(data))
+        return;
+    avm::ScriptObject *quests = as_object(read_slot(data, "_objectives"));
+    std::vector<Atom> old;
+    if (!quests || !ours(quests) || !vector_atoms(quests, old) || old.empty())
+        return;
+    flash_stuff::set_property(quests, m_features.length_mn, int_atom(0));
+    count(FEATURES, old.size());
+}
+
+bool LeakCleaner::hook_reward_pictures(const char **why)
+{
+    auto &f = m_features;
+    avm::VTable *row = instance_vtable("BattlePassExchangeDataAssigner", why);
+    if (!row)
+        return false;
+    avm::VTable *show = instance_vtable("ImageSlideShow", why);
+    if (!show)
+        return false;
+    if (!m_layout.member(row->traits, "_rewardImg", GameLayout::FIELD) || m_layout.classes("ItemLoader").empty()
+        || m_layout.classes("ItemPackageLoader").empty())
+    {
+        *why = "BattlePassExchangeDataAssigner._rewardImg, ItemLoader or ItemPackageLoader not found";
+        return false;
+    }
+    // the game's MovieClipUtils.removeDisplayObject(clip): removeChild from its parent, if any
+    f.clip_utils = class_object("MovieClipUtils", why);
+    if (!f.clip_utils)
+        return false;
+    // DisplayObject.parent and DisplayObjectContainer.numChildren, read only on those
+    f.parent_mn = m_game.m_const_pool->find_public("", "parent");
+    f.children_mn = m_game.m_const_pool->find_public("", "numChildren");
+    if (!(f.remove_clip_index = method_of(f.clip_utils, "removeDisplayObject")) || !f.parent_mn || !f.children_mn)
+    {
+        *why = "MovieClipUtils.removeDisplayObject, public 'parent' or 'numChildren' not found";
+        return false;
+    }
+    avm::MethodEnv *single = hookable(row, "loadSingleRewardImage", why);   // private
+    avm::MethodEnv *several = single ? hookable(row, "loadMultipleRewardImage", why) : nullptr;   // private
+    avm::MethodEnv *next = several ? hookable(show, "handlePlaybackTimeCompleteEvent", why) : nullptr;   // protected
+    // a picture that left its row goes on with its slide show for good: this stops it
+    if (!next || !hook_skip_if(next, [this](avm::ScriptObject *show, uint32_t, uintptr_t *)
+                               { return slide_show_dropped(show); }, why))
+        return false;
+    for (avm::MethodEnv *env : { single, several })
+        hook_before(env, [this](avm::ScriptObject *row, uint32_t, uintptr_t *) { remove_old_pictures(row); });
+    return true;
+}
+
+// Runs before BattlePassExchangeDataAssigner.loadSingleRewardImage() and loadMultipleRewardImage()
+// (a row of the key exchange list gets its data): they add the new reward picture on top of the old
+// one. Their tooltips go with the other tooltips of objects off the stage.
+void LeakCleaner::remove_old_pictures(avm::ScriptObject *row)
+{
+    auto &f = m_features;
+    if (!active(FEATURES) || !ours(row) || !ours(f.clip_utils))
+        return;
+    avm::ScriptObject *image = as_object(read_slot(row, "_rewardImg"));
+    if (!image || !ours(image) || !is_display_object(image))
+        return;
+    const Atom children = flash_stuff::get_property(image, f.children_mn);   // a Coreponent is a Sprite
+    const uint32_t get_child = method_of(image, "getChildAt");
+    if ((children & 7) != 6 || !get_child)
+        return;
+    // collect first: removing one moves the others
+    std::vector<avm::ScriptObject *> old;
+    for (int32_t i = 0, n = int32_t(intptr_t(children) >> 3); i < n; i++)
+    {
+        auto *child = avm::remove_kind(reinterpret_cast<avm::ScriptObject *>(image->call(get_child, uintptr_t(i))));
+        if (child && ours(child) && (is_class(child, "ItemLoader") || is_class(child, "ItemPackageLoader")))
+            old.push_back(child);
+    }
+    for (avm::ScriptObject *picture : old)
+    {
+        f.clip_utils->call(f.remove_clip_index, picture);   // a typed parameter: the object itself
+        if (!installed())
+            return;
+    }
+    count(FEATURES, old.size());
+}
+
+// Runs before ImageSlideShow.handlePlaybackTimeCompleteEvent(), which shows the next picture: true
+// (the call is skipped, the show ends) for the show of an ItemPackageLoader that is in no row any
+// more. The battle pass drops them without stopping them. The first event comes a second after the
+// start: a new one is in its row by then.
+bool LeakCleaner::slide_show_dropped(avm::ScriptObject *show)
+{
+    auto &f = m_features;
+    if (!active(FEATURES) || !ours(show) || !is_display_object(show))
+        return false;
+    avm::ScriptObject *loader = as_object(flash_stuff::get_property(show, f.parent_mn));
+    if (!loader || !ours(loader) || !is_class(loader, "ItemPackageLoader")
+        || flash_stuff::get_property(loader, f.parent_mn) != NULL_ATOM)
+        return false;
+    count(FEATURES, 1);
+    return true;
 }
 
 // Runs before FeatureInitCommand.onSpaceSearchChanged(): a changed signal of the space search data
