@@ -18,6 +18,7 @@
 #include "ipc.h"
 #include "avm.h"
 #include "leak_cleaner.h"
+#include "frame_limiter.h"
 
 
 namespace game
@@ -212,13 +213,20 @@ public:
 
 friend class Singleton;
 friend class LeakCleaner;
+friend class FrameLimiter;
 
 private:
 
     Darkorbit() = default;
     Darkorbit &operator=(const Darkorbit) = delete;
 
-    void handle_async_calls(avm::MethodEnv *env, uint32_t argc, uintptr_t *argv) ;
+    // game thread: every frame, and between the frames while the frame rate is limited to a low one
+    void on_frame();
+    void on_pump();
+    void run_pending_calls();
+
+    // on_pump() stands in for the frames only this long: without any, the game hangs (see Ipc::Heartbeat)
+    static constexpr uint64_t MAX_FRAME_GAP_MS = 5000;
 
     // Max tasks waiting for the game thread; protects against unbounded growth when it stalls.
     static constexpr size_t MAX_PENDING_CALLS = 1024;
@@ -253,6 +261,8 @@ private:
     avm::GC             *m_gc = nullptr;
 
     LeakCleaner m_cleaner { *this };   // works around the game client's memory leaks
+    FrameLimiter m_frame_limiter { *this };
+    uint64_t m_last_frame_ms = 0;
 
 };
 

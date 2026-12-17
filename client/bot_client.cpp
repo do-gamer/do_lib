@@ -58,6 +58,12 @@ namespace
     constexpr uint64_t BROWSER_FILE_POLL_MS = 2'000;
     // Don't rescan /proc for the flash process more often than this.
     constexpr uint64_t FLASH_SCAN_INTERVAL_MS = 500;
+    // Frame rate of the game while nobody sees it. Not lower for everyone: ships move once per
+    // frame, so with 100 ms and more between the frames the bot works with old positions and gets
+    // speeds wrong (an hour of farming at 1 FPS: same rewards, twice the "Out of range").
+    constexpr int HIDDEN_MAX_FPS = 15;
+    // Check this often that the hidden browser window is still hidden.
+    constexpr uint64_t HIDDEN_CHECK_INTERVAL_MS = 1'000;
     // Game thread not ticking for this long is reported as invalid, so the bot refreshes.
     constexpr uint64_t FLASH_FROZEN_MS = 60'000;
 
@@ -849,10 +855,39 @@ static void browser_log_drain(int read_fd)
 
 void BotClient::ToggleBrowserVisibility(bool visible)
 {
-    window::with_browser(FlashPid(), Pid(), [=](Display *display, Window browser) {
+    const bool done = window::with_browser(FlashPid(), Pid(), [=](Display *display, Window browser) {
         visible ? XMapWindow(display, browser) : XUnmapWindow(display, browser);
         return true;
     });
+    if (!done)
+        return;   // no window yet: it shows up later, whatever the bot asked for
+
+    m_browser_hidden = !visible;   // the frame rate follows, see max_fps()
+}
+
+/**
+ * The frame rate limit that applies now: the bot's setting, and a low one while the browser window
+ * is hidden. 0: none.
+ */
+int BotClient::max_fps()
+{
+    // The browser shows its window itself when the first page has loaded, also when the bot hid it
+    // before: look at the window, so a visible game never stays at the low rate
+    if (m_browser_hidden && now_ms() - m_hidden_check_ms >= HIDDEN_CHECK_INTERVAL_MS)
+    {
+        m_hidden_check_ms = now_ms();
+        const bool shown = window::with_browser(FlashPid(), Pid(), [](Display *display, Window browser) {
+            XWindowAttributes attrs {};
+            return XGetWindowAttributes(display, browser, &attrs) && attrs.map_state != IsUnmapped;
+        });
+        if (shown)
+            m_browser_hidden = false;
+    }
+
+    const int fps = m_max_fps;
+    if (!m_browser_hidden)
+        return fps;
+    return fps > 0 ? std::min(fps, HIDDEN_MAX_FPS) : HIDDEN_MAX_FPS;
 }
 
 static std::string shell_escape(const std::string &value)
@@ -1206,6 +1241,7 @@ void BotClient::LaunchBrowser()
         {
             SetPid(pid);
             utils::log("[LaunchBrowser] browser started, pid {}\n", pid);
+            m_browser_hidden = false; // a new window
 
             // close write end in parent; read end passed to drain thread
             if (log_pipe[1] != -1) close(log_pipe[1]);
@@ -1621,6 +1657,8 @@ bool BotClient::check_valid()
         Refresh();
         return false;
     }
+
+    m_flash_ipc.SetMaxFps(static_cast<uint32_t>(max_fps()));
 
     // The game thread ticks do_lib's timer hook; if it stops for a long time the game is
     // frozen (or lost its hooks) and every direct call would fail. Reporting it as invalid

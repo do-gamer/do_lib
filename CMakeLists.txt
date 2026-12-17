@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.12)
 project (DarkTanos)
 
 # build.sh -b sets the browser's version (browser/package.json, package-lock.json) to 1.0.<API_VERSION>
-set(API_VERSION 16)
+set(API_VERSION 17)
 
 # Releases the browser is downloaded from when lib/ has none or another version (the download
 # window, client/java/tanos/BrowserDownload.java): <url>/download/v<API_VERSION>/darkbot_browser_linux.AppImage

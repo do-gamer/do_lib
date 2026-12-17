@@ -15,6 +15,7 @@ public class DarkTanos {
     public native void    setSize(int width, int height);
     public native void    setVisible(boolean visible);
     public native void    setMinimized(boolean visible);
+    public native void    setMaxFps(int maxFps);
     public native void    reload();
     public native boolean isValid();
     public native long    getMemoryUsage();

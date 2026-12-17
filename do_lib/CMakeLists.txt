@@ -11,6 +11,7 @@ add_library(${PROJECT_NAME} OBJECT
     ipc_handler.cpp
     darkorbit.cpp
     leak_cleaner.cpp
+    frame_limiter.cpp
     game_layout.cpp
     memory.cpp
     avm.cpp

@@ -79,7 +79,10 @@ bool FlashIpcClient::attach(int pid)
     if (m_shared)
     {
         if (m_pid == pid && m_shared->magic.load(std::memory_order_acquire) == flash_ipc::MAGIC)
+        {
+            m_shared->max_fps.store(m_max_fps, std::memory_order_release);
             return true;
+        }
         // a different process: its segment is garbage now; same process: server went away
         detach(m_pid != pid);
     }
@@ -103,6 +106,7 @@ bool FlashIpcClient::attach(int pid)
     m_shared = shared;
     m_shmid = shmid;
     m_pid = pid;
+    m_shared->max_fps.store(m_max_fps, std::memory_order_release);
     utils::log("[FlashIpc] attached (pid {})\n", pid);
     return true;
 }

@@ -251,7 +251,7 @@ With `TANOS_DEBUG=1` each part gets its own line, with its total since start:
 | `countdowns` | countdowns of dropped assembly recipes and boosters keep running (and alive); a countdown (server events, news) that changes its step leaves its old interval running; a removed timer icon (battle station, crate, plague) keeps counting and keeps its HUD and entity |
 | `lists` | UI components renamed after they registered (list items) stay in the UI registry under their old name |
 | `news` | every command center news reload adds a duplicate of every news to the per-event lists |
-| `features` | every map change and revive adds one more space search listener of the features menu (its red dot) and never removes the old ones: each change of the space search data runs all of them |
+| `features` | every map change and revive adds one more space search listener of the features menu (its red dot) and never removes the old ones: each change of the space search data runs all of them; the battle pass window gets its data again at every revive and adds it to the old: the quests stay in its list, the reward pictures of the key exchange pile up in their rows, and their slide shows never stop |
 | `logs` | the gate builder's log keeps a line (clip, text, tooltip) for every spin result; every map change registers a new log window mediator, and the ignored duplicate keeps its listeners on the log window; the builder's hidden Kronos view sets its text again on every gate part a spin adds, and each time Flash keeps two lines of it in its own memory (about 2 MB a build) |
 | `tweens` | finished GreenSock tweens keep their old list links (chains of dead ships); a 2D map asset that leaves kills the tweens of its views but not their looping timelines, which stay on the root timeline for good; a map background element (planets, event objects) never disposes its animated view, so every map reload (a map change or a revive) leaves its looping timelines and their views there too |
 | `downloads` | the game never resets a file's download try counter, so after a few downloads of a model (again after map changes) one failed download is final and the ship stays a 2D placeholder; every lazy loader whose download succeeded stays in the asset proxy's loader list; every downloaded 3D model stays, already disposed, in the list of downloads to unload at the next map change (about 700 an hour on one map) |
@@ -278,6 +278,33 @@ the names (tests the structure lookup).
 
 Leftover shared memory segments from older versions (killed flash processes) can be
 listed with `ipcs -m` (1024 byte segments with `nattch 0`) and removed with `ipcrm -m <id>`.
+
+## Frame rate limit
+
+The fewer frames the game draws, the less CPU it takes. The limit is the bot's "Max FPS in-game"
+setting; while the bot hides the browser window the game runs at 15 FPS, or at the bot's limit
+if that is lower. Once the window is shown again, so is the normal rate.
+
+do_lib (`do_lib/frame_limiter.cpp`) sets Flash's own `stage.frameRate`. Flash's timers and
+sockets don't depend on it, so the game keeps answering the server as before. Below 50 FPS the
+bot's calls (move, select, ...) run on a 20 ms Flash timer between the frames instead of waiting
+for the next one. Below 15 FPS the game's own check for a slow computer is skipped: it would
+lower the graphics quality and open a help window.
+
+Ships move on the map once per frame, for the bot too: at 10 FPS and less it works with old
+positions and can get speeds wrong. That's why a hidden window doesn't go lower by itself
+(`HIDDEN_MAX_FPS` in `client/bot_client.cpp`). A lower "Max FPS in-game" saves more CPU and
+applies to the hidden window too.
+
+The Tanos log has a line for every change:
+
+```
+[fps] limited to 15 FPS
+[fps] no limit, 60 FPS
+```
+
+If a game update breaks it, the log says `[fps] can't limit the frame rate: <reason>` and the
+game runs at its own rate.
 
 ## Browser download
 

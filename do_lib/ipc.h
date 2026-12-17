@@ -42,6 +42,13 @@ public:
         return hb ? flash_ipc::now_ms() - hb : UINT64_MAX;
     }
 
+    // Frame rate limit set by the bot client, 0: none
+    inline uint32_t MaxFps() const
+    {
+        auto *shared = m_shared.load(std::memory_order_acquire);
+        return shared ? shared->max_fps.load(std::memory_order_acquire) : 0;
+    }
+
     inline void SetInstalled(bool installed)
     {
         if (auto *shared = m_shared.load(std::memory_order_acquire))

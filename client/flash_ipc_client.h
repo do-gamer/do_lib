@@ -1,6 +1,7 @@
 #ifndef FLASH_IPC_CLIENT_H
 #define FLASH_IPC_CLIENT_H
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 
@@ -19,6 +20,10 @@ public:
     // True when the game thread of |pid| hasn't ticked for |frozen_ms| while connected.
     bool IsFrozen(int pid, uint64_t frozen_ms);
 
+    // Frame rate limit of the game, 0: none. Never waits: the flash process gets it with the next
+    // call or IsFrozen() check, and so does the one that replaces it after a refresh.
+    void SetMaxFps(uint32_t fps) { m_max_fps = fps; }
+
     // Forgets the connection. With remove, the segment of |pid| is deleted too: do_lib
     // can't clean up when flash is SIGKILLed on refresh, and leaked segments eventually
     // exhaust the system limit (shmmni).
@@ -35,6 +40,7 @@ private:
     uint64_t m_heartbeat_seen = 0;  // last heartbeat value observed
     uint64_t m_heartbeat_changed_ms = 0;
     bool m_frozen_logged = false;
+    std::atomic<uint32_t> m_max_fps { 0 };
 };
 
 #endif // FLASH_IPC_CLIENT_H

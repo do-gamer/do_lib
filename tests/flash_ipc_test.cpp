@@ -1,7 +1,7 @@
 // Tests the flash IPC with the production server (do_lib/ipc.cpp) and client
 // (client/flash_ipc_client.cpp). A forked child plays the flash process: it runs the
 // Ipc server plus a simulated game thread executing queued calls on every tick, like
-// Darkorbit::handle_async_calls does inside the real game.
+// Darkorbit::run_pending_calls does inside the real game.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -35,8 +35,9 @@ namespace
     enum Control : char { STALL = 's', RESUME = 'r', UNINSTALL = 'u', INSTALL = 'i', QUIT = 'q' };
 
     // CALL requests: value = argv[0] * 2 + index, after sleeping argv[1] ms on the game thread.
-    // index 999 returns the number of executed async commands.
+    // index 999 returns the number of executed async commands, 998 the frame rate limit.
     constexpr uint32_t INDEX_ASYNC_COUNT = 999;
+    constexpr uint32_t INDEX_MAX_FPS = 998;
 
     struct Game
     {
@@ -79,7 +80,7 @@ namespace
 
         ipc.SetInstalled(true);
         ipc.Heartbeat();
-        ipc.Run([&game](Message &msg) -> ResultCode
+        ipc.Run([&game, &ipc](Message &msg) -> ResultCode
         {
             switch (msg.type)
             {
@@ -87,10 +88,12 @@ namespace
                 {
                     auto call = msg.call;
                     uintptr_t value = 0;
-                    ResultCode rc = run_on_game(game, [call, &game]() -> uintptr_t
+                    ResultCode rc = run_on_game(game, [call, &game, &ipc]() -> uintptr_t
                     {
                         if (call.index == INDEX_ASYNC_COUNT)
                             return game.async_executed.load();
+                        if (call.index == INDEX_MAX_FPS)
+                            return ipc.MaxFps();
                         if (call.argc > 1 && call.argv[1])
                             std::this_thread::sleep_for(milliseconds(call.argv[1]));
                         return call.argv[0] * 2 + call.index;
@@ -397,6 +400,28 @@ int main()
         flash.send(RESUME);
         std::this_thread::sleep_for(milliseconds(50));
         CHECK(!client.IsFrozen(flash.pid, 300));
+    });
+
+    suite.run("frame rate limit reaches the game, and the process that replaces it", [&]
+    {
+        FlashProcess next;
+        FlashIpcClient c;
+        uintptr_t fps = 99;
+        CHECK(call(c, flash.pid, 0, INDEX_MAX_FPS, &fps));
+        CHECK_EQ(fps, 0u);                       // none by default
+        c.SetMaxFps(15);
+        CHECK(!c.IsFrozen(flash.pid, 60'000));   // the bot's regular check is enough
+        CHECK(call(c, flash.pid, 0, INDEX_MAX_FPS, &fps));
+        CHECK_EQ(fps, 15u);
+
+        next.start();
+        c.Reset(flash.pid, false);
+        CHECK(call(c, next.pid, 0, INDEX_MAX_FPS, &fps));
+        CHECK_EQ(fps, 15u);
+        c.SetMaxFps(0);
+        CHECK(call(c, next.pid, 0, INDEX_MAX_FPS, &fps));
+        CHECK_EQ(fps, 0u);
+        next.quit();
     });
 
     suite.run("not attached to a process without do_lib", [&]

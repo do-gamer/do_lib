@@ -176,7 +176,7 @@ namespace flash_ipc
         std::atomic<uint32_t> status;       // ResultCode of the request identified by resp_seq
         std::atomic<uint64_t> heartbeat_ms; // CLOCK_MONOTONIC ms of the last game-thread timer tick
         std::atomic<uint32_t> installed;    // do_lib hooks are installed
-        uint32_t reserved;
+        std::atomic<uint32_t> max_fps;      // frame rate limit set by the client, 0: none
         Message msg;
     };
 

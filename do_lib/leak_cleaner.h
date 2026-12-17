@@ -36,6 +36,8 @@ public:
     // meanwhile (free_chunk), the caller must check that afterwards.
     void tick();
 
+    friend class FrameLimiter;   // uses the lookups and hooks below
+
 private:
     enum Part
     {
@@ -204,12 +206,31 @@ private:
     // data runs all of them (each one updates the menu's red dot). Before onSpaceSearchChanged() of
     // a command that still listens, remove the other commands' listeners from its signals with the
     // game's own Slot.remove(): one is left.
+    // The battle pass window also gets all its data again on every hero init, and adds it to the old:
+    // - BattlePassUIData.updateInfo() parses every quest again into _objectives (99 a revive), the
+    //   list every condition update searches. Emptied before each updateInfo().
+    // - a row of the key exchange list (BattlePassExchangeDataAssigner) adds a new reward picture
+    //   over the old one (30 a revive). Before it does, the old ones leave the row, with the game's
+    //   own MovieClipUtils.removeDisplayObject().
+    // - the slide show of a reward with several items runs on after it left its row: each picture's
+    //   timer and tweens start the next, and keep it alive. Its next step is skipped, which ends it.
     bool resolve_features();
+    bool hook_feature_listeners(const char **why);
     void drop_duplicate_feature_listeners(avm::ScriptObject *command);
+    bool hook_battle_pass_quests(const char **why);
+    void clear_battle_pass_quests(avm::ScriptObject *data);
+    bool hook_reward_pictures(const char **why);
+    void remove_old_pictures(avm::ScriptObject *row);
+    bool slide_show_dropped(avm::ScriptObject *show);
     struct
     {
         uint32_t handler_index = 0;               // vtable index of FeatureInitCommand.onSpaceSearchChanged
         uint32_t remove_index = 0;                // vtable index of Slot.remove
+        avm::Multiname *length_mn = nullptr;      // Vector.length
+        avm::Multiname *parent_mn = nullptr;      // DisplayObject.parent
+        avm::Multiname *children_mn = nullptr;    // DisplayObjectContainer.numChildren
+        avm::ScriptObject *clip_utils = nullptr;  // MovieClipUtils
+        uint32_t remove_clip_index = 0;           // its removeDisplayObject
     } m_features;
 
     // logs (log window mediators): every hero init (each map change) registers a new LogWindowMediator. PureMVC
