@@ -15,6 +15,12 @@ add_executable(proc_util_test
     ${CMAKE_SOURCE_DIR}/client/proc_util.cpp)
 target_link_libraries(proc_util_test pthread)
 
+add_executable(read_cache_test
+    read_cache_test.cpp
+    ${CMAKE_SOURCE_DIR}/client/read_cache.cpp
+    ${CMAKE_SOURCE_DIR}/client/proc_util.cpp)
+target_link_libraries(read_cache_test pthread)
+
 add_executable(sock_ipc_test
     sock_ipc_test.cpp
     ${CMAKE_SOURCE_DIR}/client/sock_ipc.cpp)

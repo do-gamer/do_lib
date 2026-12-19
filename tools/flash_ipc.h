@@ -56,6 +56,7 @@ namespace flash_ipc
         KEY_CLICK,
         MOUSE_CLICK,
         CHECK_SIGNATURE,
+        CALL_ASYNC,     // a CALL whose result nobody waits for (CallFunctionMessage)
         NONE
     };
 
@@ -79,6 +80,7 @@ namespace flash_ipc
             case MessageType::USE_ITEM:
             case MessageType::KEY_CLICK:
             case MessageType::MOUSE_CLICK:
+            case MessageType::CALL_ASYNC:
                 return true;
             default:
                 return false;

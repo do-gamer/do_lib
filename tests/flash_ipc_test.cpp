@@ -114,6 +114,18 @@ namespace
                 case MessageType::KEY_CLICK:
                 case MessageType::SEND_NOTIFICATION:
                     return run_on_game(game, [&game] { game.async_executed++; return 1; }, false, nullptr);
+                case MessageType::CALL_ASYNC:
+                {
+                    // like Darkorbit: runs on the game thread, nobody waits for it
+                    auto call = msg.call;
+                    return run_on_game(game, [call, &game]
+                    {
+                        if (call.argc > 1 && call.argv[1])
+                            std::this_thread::sleep_for(milliseconds(call.argv[1]));
+                        game.async_executed++;
+                        return call.argv[0];
+                    }, false, nullptr);
+                }
                 default:
                     return ResultCode::BAD_REQUEST;
             }
@@ -296,6 +308,26 @@ int main()
         // all of them execute, in order, on the next ticks
         std::this_thread::sleep_for(milliseconds(100));
         CHECK_EQ(async_count(client, flash.pid) - before, 200u);
+    });
+
+    suite.run("async call (moveShip): no wait for the game frame, then executed", [&]
+    {
+        uint64_t before = async_count(client, flash.pid);
+        std::vector<double> ms;
+        for (int i = 0; i < 30; i++)
+        {
+            Message m = call_message(i, 10);
+            m.call.type = MessageType::CALL_ASYNC;
+            auto t0 = steady_clock::now();
+            CHECK(client.Send(flash.pid, m));
+            ms.push_back(duration<double, std::milli>(steady_clock::now() - t0).count());
+            std::this_thread::sleep_for(milliseconds(3));
+        }
+        std::sort(ms.begin(), ms.end());
+        test::info("async call: p50 %.3f ms, max %.3f ms (a sync call waits up to the 16 ms game tick)", ms[ms.size() / 2], ms.back());
+        CHECK(ms[ms.size() / 2] < 1);
+        std::this_thread::sleep_for(milliseconds(100));
+        CHECK_EQ(async_count(client, flash.pid) - before, 30u);
     });
 
     suite.run("queue overflow (stalled tick) is rejected quickly, never blocks", [&]

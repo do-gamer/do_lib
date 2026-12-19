@@ -2,15 +2,17 @@
 #define BOT_CLIENT_H
 #include <memory>
 #include <mutex>
+#include <condition_variable>
+#include <deque>
+#include <functional>
 #include <initializer_list>
 #include <string>
 #include <string_view>
-#include <queue>
-#include <tuple>
 #include <atomic>
 #include <cstdint>
 #include <vector>
 #include "proc_util.h"
+#include "read_cache.h"
 #include "flash_ipc.h"
 #include "flash_ipc_client.h"
 
@@ -21,6 +23,9 @@ struct JsonParam
     const char *key;
     std::string_view value;
 };
+
+// What became of a command to the browser
+enum class BrowserRequest { OK, NOT_SENT, REJECTED, NO_ACK };
 
 class BotClient
 {
@@ -41,7 +46,11 @@ public:
     void Shutdown();
 
     void SetPid(int pid) { m_browser_pid = pid; }
-    void SetFlashPid(int pid) { m_flash_pid = pid; }
+    void SetFlashPid(int pid)
+    {
+        m_flash_pid = pid;
+        read_cache::Invalidate();
+    }
     inline int Pid() const { return m_browser_pid; }
     inline int FlashPid() const { return m_flash_pid; }
 
@@ -62,23 +71,24 @@ public:
     bool SendNotification(uintptr_t screen_manager, const std::string &name, const std::vector<uintptr_t> &args);
     bool UseItem(const std::string &name, uint8_t type, uint8_t bar);
     uintptr_t CallMethod(uintptr_t obj, uint32_t index, const std::vector<uintptr_t> &args);
-    bool KeyClickLegacy(uint32_t key);
+    // Queued for the game thread, without waiting for it to run (or for its result): true if queued
+    bool CallMethodAsync(uintptr_t obj, uint32_t index, const std::vector<uintptr_t> &args);
+    int CheckMethodSignature(uintptr_t object, uint32_t index, bool check_name, const std::string &sig);
+
+    // Input. Never waits: queued, and sent in order by the input thread, so the bot's tick doesn't
+    // wait for X11 round trips, browser answers, typing, or the pauses between the actions.
+    // The key click of the bot (keyClick): the game's own key handler, through flash ipc. Right
+    // away, not queued (it doesn't wait for the game)
     void KeyClick(uint32_t key);
-    void KeyDown(uint32_t key);
-    void KeyUp(uint32_t key);
+    // typed through the browser; what's queued after it waits until the last character is typed
     void SendText(const std::string &text);
-    bool MouseClickLegacy(int32_t x, int32_t y);
     void MouseClick(int32_t x, int32_t y);
     void MouseMove(int32_t x, int32_t y);
     void MouseDown(int32_t x, int32_t y);
     void MouseUp(int32_t x, int32_t y);
-    void MouseScroll(int32_t x, int32_t y, int32_t delta);
-    int CheckMethodSignature(uintptr_t object, uint32_t index, bool check_name, const std::string &sig);
-
-    // batch processing of native actions coming from the Java layer
-    void PostActions(const std::vector<uint64_t> &actions);
-
-    // paste text with optional before/after actions; thread‑safe queuing
+    // batch of native actions (eu.darkbot.api.utils.NativeAction), 50 ms apart
+    void PostActions(std::vector<uint64_t> actions);
+    // paste text with optional before/after actions
     void PasteText(const std::string &text, const std::vector<uint64_t> &actions);
 
     // testing helper - show a red dot at the virtual cursor position
@@ -87,30 +97,32 @@ public:
     void UpdateCursorMarker(int32_t x, int32_t y);
 
     // utility templates that are used by JNI wrapper; keep public so the JNI code can call them
+
+    // At most 1 ms old (read_cache.h)
     template <typename T>
-    T Read(uintptr_t address, int *result = nullptr)
+    T Read(uintptr_t address)
     {
         T r;
-        ssize_t n = ProcUtil::ReadMemoryBytes(m_flash_pid, address, &r, sizeof(T));
-        if (result)
-        {
-            *result = static_cast<int>(n);
-        }
-        if (n != static_cast<ssize_t>(sizeof(T)))
-        {
+        if (read_cache::Read(m_flash_pid, address, &r, sizeof(T)) != static_cast<ssize_t>(sizeof(T)))
             return T{};
-        }
+        return r;
+    }
+
+    // Read from the process now, for a compare and write (replace*)
+    template <typename T>
+    T ReadNow(uintptr_t address)
+    {
+        T r;
+        if (ProcUtil::ReadMemoryBytes(m_flash_pid, address, &r, sizeof(T)) != static_cast<ssize_t>(sizeof(T)))
+            return T{};
         return r;
     }
 
     template <typename T>
-    bool Write(uintptr_t address, T value, int *result = nullptr)
+    bool Write(uintptr_t address, T value)
     {
         ssize_t n = ProcUtil::WriteMemoryBytes(m_flash_pid, address, &value, sizeof(T));
-        if (result)
-        {
-            *result = static_cast<int>(n);
-        }
+        read_cache::Invalidate();
         return n == static_cast<ssize_t>(sizeof(T));
     }
 
@@ -152,13 +164,41 @@ private:
     // browser lifecycle + browser socket (recursive: restart paths call each other)
     std::recursive_mutex m_browser_mutex;
 
-    // protects PostActions from concurrent invocation
-    std::mutex m_post_actions_mutex;
+    // Input thread: runs the queued input in order. Started with the first input, never ends.
+    std::mutex m_input_mutex;
+    std::condition_variable m_input_cv;
+    std::deque<std::function<void()>> m_input_queue;
+    bool m_input_thread_started = false;
+    void post_input(std::function<void()> job);
+    void input_loop();
 
-    // queue used by PasteText
-    std::mutex m_paste_mutex;
-    std::queue<std::tuple<std::vector<uint64_t>, std::string, std::vector<uint64_t>>> m_paste_queue;
-    std::atomic<bool> m_paste_worker_running{false};
+    // The input thread's own connection to the browser, so a command waiting for its answer (text
+    // being typed) never holds up the other one (m_browser_ipc: refresh, setSize).
+    // m_input_path: the socket of the running browser (empty: none), set with m_browser_ipc_path.
+    std::mutex m_input_path_mutex;
+    std::string m_input_path;
+    void set_input_path(const std::string &path);
+    std::unique_ptr<SockIpc> m_input_ipc;  // input thread only
+    std::string m_input_ipc_path;          // input thread only: the socket it's connected to
+    uint32_t m_input_cmd_id = 0;           // input thread only
+    BrowserRequest input_browser_command(const std::string &cmd, std::initializer_list<JsonParam> params = {},
+                                         int ack_timeout_ms = 0, std::string *reply = nullptr);
+
+    // any thread (flash ipc is locked)
+    bool flash_key_click(uint32_t key);
+    // input thread only
+    bool flash_mouse_click(int32_t x, int32_t y);
+    void key_click(uint32_t key);
+    void key_down(uint32_t key);
+    void key_up(uint32_t key);
+    bool type_text(const std::string &text);
+    void mouse_click(int32_t x, int32_t y);
+    void mouse_move(int32_t x, int32_t y);
+    void mouse_down(int32_t x, int32_t y);
+    void mouse_up(int32_t x, int32_t y);
+    void mouse_scroll(int32_t x, int32_t y, int32_t delta);
+    void run_actions(const std::vector<uint64_t> &actions);
+    void paste_text(const std::vector<uint64_t> &before, const std::string &text, const std::vector<uint64_t> &after);
 
     std::atomic<int> m_max_fps { 0 };               // the bot's setting, 0: none
     std::atomic<bool> m_browser_hidden { false };
@@ -179,7 +219,7 @@ private:
 
     // helpers for browser IPC
     bool ensure_browser_ipc_connected();
-    double browser_scale();
+    double browser_scale();  // input thread only
 };
 
 

@@ -353,6 +353,14 @@ JNIEXPORT jlong JNICALL Java_eu_darkbot_api_DarkTanos_callMethod
 
 /*
  * Class:     eu_darkbot_api_DarkTanos
+ * Method:    callMethodAsync
+ * Signature: (JI[J)Z
+ */
+JNIEXPORT jboolean JNICALL Java_eu_darkbot_api_DarkTanos_callMethodAsync
+  (JNIEnv *, jobject, jlong, jint, jlongArray);
+
+/*
+ * Class:     eu_darkbot_api_DarkTanos
  * Method:    checkMethodSignature
  * Signature: (JIZLjava/lang/String;)I
  */
