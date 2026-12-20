@@ -94,7 +94,7 @@ int main()
         CHECK(read_cache::Read(999999999, game.at(0), &v, sizeof(v)) < 0);
     });
 
-    suite.run("a change of the game shows within 1 ms", [&]
+    suite.run("a change of the game shows at once (20 us)", [&]
     {
         const uintptr_t address = game.at(4096 + 64);
         uint64_t value = 1;
@@ -112,6 +112,13 @@ int main()
         test::info("changed value read after %.2f ms", ms);
         CHECK_EQ(got, 2u);
         CHECK(ms < 5);
+
+        // a block is not served once it is older than 20 us, read again or not
+        value = 3;
+        std::memcpy(game.mem + 4096 + 64, &value, sizeof(value));
+        CHECK_EQ(cached<uint64_t>(game.pid, address + 8), *reinterpret_cast<uint64_t *>(game.mem + 4096 + 72));
+        std::this_thread::sleep_for(microseconds(100));
+        CHECK_EQ(cached<uint64_t>(game.pid, address), 3u);
     });
 
     suite.run("the bot's own write and a call into the game are seen at once (Invalidate)", [&]

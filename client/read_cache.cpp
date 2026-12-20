@@ -15,7 +15,13 @@ namespace
     // a trace of the bot's reads, test/tick_time_1218), larger blocks gain little more.
     constexpr size_t BLOCK_SIZE = 1024;
     constexpr size_t BLOCKS = 256;
-    constexpr uint64_t MAX_AGE_NS = 1'000'000;
+    // The bot reads an object's fields in a burst a few us long, so a short age keeps most of the
+    // gain (29 % of the syscalls of no cache, 22.5 % at 1 ms). A longer age lets the bot see a
+    // new object through a block read before the game wrote it, or a freed one through an old
+    // pointer, and DarkBot's second read of a string's header (its check that the string didn't
+    // change while read) then comes from the same block: at 1 ms a game message read as garbage
+    // (12-19 12:37). Without the cache two dependent reads are 1-3 us apart.
+    constexpr uint64_t MAX_AGE_NS = 20'000;
 
     // Bumped by Invalidate(); a block read before belongs to an older epoch. 0: empty block.
     std::atomic<uint64_t> g_epoch { 1 };

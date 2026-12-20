@@ -108,23 +108,31 @@ public class TanosIT {
     }
 
     /**
-     * moveShip, collectBox and the bot's checked calls: callMethodAsync doesn't wait for the game
-     * thread, and the calls run there all the same. On the object do_lib takes for the screen manager
-     * in the test game (TEST_SWF=the mock of test/fps_limit_1216): its method 53 runs Main.touch(),
+     * Game calls run on the game thread, and the library has no callMethodAsync: the bot's adapter
+     * then sends moveShip, collectBox and its checked calls with callMethod, which waits for the game
+     * as before v18. On the object do_lib takes for the screen manager in the test game (TEST_SWF=the mock of test/fps_limit_1216): its method 53 runs Main.touch(),
      * which returns 777 and counts its calls in Main.touches. The mock calls it once a frame too, and
      * counts the frames in the next int, Main.frames (set to 0 every 5 s): touches - frames grows by
      * our calls. Main holds a pointer to the screen manager, the two ints are searched near those.
      */
-    static void asyncCallTest() throws Exception {
+    static void gameCallTest() throws Exception {
+        boolean asyncOffered = true;
+        try {
+            tanos.callMethodAsync(0, 0);
+        } catch (UnsatisfiedLinkError e) {
+            asyncOffered = false;
+        }
+        check(!asyncOffered, "callMethodAsync is not offered: the bot's game calls wait for the game");
+
         long screen = screenManager();
         result("screen_manager", Long.toHexString(screen));
         if (screen == 0) return;
         if (tanos.callMethod(screen, 53) != 777) {
-            result("call_method_async_game", "not checked: not the mock game (TEST_SWF)");
+            result("call_method_game", "not checked: not the mock game (TEST_SWF)");
             return;
         }
         long[] holders = tanos.queryLong(screen, 256);
-        int n = 20, m = 13; // two counts, so no other pair of ints passes by chance
+        int n = 20; // calls: no other pair of ints grows apart by exactly this
 
         // where touches is: its growth minus the next int's is n after n calls
         List<long[]> counters = new ArrayList<>();
@@ -140,32 +148,9 @@ public class TanosIT {
             for (int h = 0; h < holders.length; h++)
                 for (int off : ourCalls(s0[h], s1[h], n)) counters.add(new long[] { h, off });
         }
+        result("call_method_sync_game_avg_ms", String.format("%.2f", syncMs));
         check(right == n, "callMethod: the game method's result (" + right + "/" + n + ")");
         check(!counters.isEmpty(), "callMethod: the calls counted in the game (" + counters.size() + " counters)");
-        if (counters.isEmpty()) return;
-
-        int accepted = 0;
-        boolean executed = false;
-        double asyncMs = 0;
-        for (int attempt = 0; attempt < 3 && !executed; attempt++) {
-            byte[][] s1 = around(holders);
-            long t1 = System.nanoTime();
-            accepted = 0;
-            for (int i = 0; i < m; i++) if (tanos.callMethodAsync(screen, 53)) accepted++;
-            asyncMs = ms(System.nanoTime() - t1) / m;
-            Thread.sleep(300);
-            byte[][] s2 = around(holders);
-            for (long[] c : counters)
-                executed |= ourCalls(s1[(int) c[0]], s2[(int) c[0]], m).contains((int) c[1]);
-        }
-
-        result("call_method_sync_game_avg_ms", String.format("%.2f", syncMs));
-        result("call_method_async_game_avg_ms", String.format("%.3f", asyncMs));
-        check(accepted == m, "callMethodAsync: accepted (" + accepted + "/" + m + ")");
-        StringBuilder where = new StringBuilder();
-        for (long[] c : counters) where.append(' ').append(Long.toHexString(holders[(int) c[0]] - AROUND + c[1]));
-        check(executed, "callMethodAsync: executed on the game thread (counter at" + where + ")");
-        check(asyncMs < syncMs, "callMethodAsync returns sooner than callMethod");
     }
 
     // Main's ints may come after all of its pointers (270 of them, ~2.2 KB)
@@ -600,12 +585,6 @@ public class TanosIT {
         for (int i = 0; i < 3; i++) tanos.callMethod(0x7f0000001000L, 10, 1, 2);
         result("call_method_avg_ms", String.format("%.1f", ms(System.nanoTime() - m0) / 3));
 
-        long a0 = System.nanoTime();
-        boolean asyncAccepted = false;
-        for (int i = 0; i < 3; i++) asyncAccepted |= tanos.callMethodAsync(0x7f0000001000L, 10, 1, 2);
-        result("call_method_async_avg_ms", String.format("%.2f", ms(System.nanoTime() - a0) / 3));
-        result("call_method_async_accepted", asyncAccepted); // only with a game (TEST_SWF)
-
         long k0 = System.nanoTime();
         for (int i = 0; i < 3; i++) tanos.keyClick('A');
         result("key_click_legacy_avg_ms", String.format("%.1f", ms(System.nanoTime() - k0) / 3));
@@ -623,12 +602,12 @@ public class TanosIT {
         long p0 = System.nanoTime();
         tanos.postActions(keyAction);
         result("post_action_key_ms", String.format("%.2f", ms(System.nanoTime() - p0)));
-        // queued: the tick doesn't wait for the batch (3 actions, 50 ms apart)
+        // as before v18, the batch is sent before postActions returns (3 actions, 50 ms apart)
         long p1 = System.nanoTime();
         tanos.postActions(action(0x200, 1, 200, 200), action(0x200, 1, 210, 210), action(0x200, 1, 220, 220));
         double batchMs = ms(System.nanoTime() - p1);
         result("post_actions_batch_ms", String.format("%.1f", batchMs));
-        check(batchMs < 50, "postActions doesn't wait for its batch");
+        check(batchMs >= 90, "postActions sends its batch before it returns");
 
         // --- X11 input ---
         long x0 = System.nanoTime();
@@ -662,7 +641,7 @@ public class TanosIT {
             check(gameMaxFps(15), "hidden window: 15 FPS without a limit of the bot");
             tanos.setVisible(true);
             check(gameMaxFps(0), "window shown: no limit again");
-            asyncCallTest();
+            gameCallTest();
         }
 
         // --- health check & recovery ---

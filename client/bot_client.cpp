@@ -83,16 +83,6 @@ namespace
     constexpr int PASTE_FOCUS_SETTLE_MS = 700;
     constexpr int PASTE_TEXT_SETTLE_MS = 400;
     constexpr int PASTE_AFTER_SETTLE_MS = 500;
-    // sendText: the last characters reach the game before the input queued after them (a chat
-    // message, then the key that sends it)
-    constexpr int TEXT_SETTLE_MS = 100;
-    // Pause between the actions of a batch (postActions), and the longest a batch may take.
-    constexpr int ACTION_GAP_MS = 50;
-    constexpr int ACTIONS_MAX_MS = 5000;
-
-    // Input waiting for the input thread. More only when the bot asks for input much faster than
-    // the browser takes it (e.g. a hung browser): the newest is dropped then.
-    constexpr size_t INPUT_QUEUE_MAX = 128;
 
     inline uint64_t now_ms() { return flash_ipc::now_ms(); }
 
@@ -798,7 +788,7 @@ namespace cursor_marker
     }
 }
 
-BotClient::BotClient() : m_browser_ipc(new SockIpc()), m_input_ipc(new SockIpc()) {}
+BotClient::BotClient() : m_browser_ipc(new SockIpc()) {}
 
 BotClient::~BotClient()
 {
@@ -1129,7 +1119,6 @@ void BotClient::LaunchBrowser()
     static std::atomic<uint32_t> launch_counter { 0 };
     m_browser_ipc_path = utils::format("/tmp/darkbot_ipc_{}_{}", getpid(), ++launch_counter);
     unlink(m_browser_ipc_path.c_str());
-    set_input_path(m_browser_ipc_path);
 
     std::vector<std::string> args {
         fpath,
@@ -1307,7 +1296,6 @@ bool BotClient::browser_alive()
         kill(-pid, SIGKILL);
         SetPid(-1);
         m_browser_ipc->Close();
-        set_input_path({});
         return false;
     }
 
@@ -1336,16 +1324,9 @@ void BotClient::kill_browser(bool reap_async)
     SetPid(-1);
     m_last_valid = false;
     m_browser_ipc->Close();
-    set_input_path({});
 
     if (!m_browser_ipc_path.empty())
         unlink(m_browser_ipc_path.c_str());
-}
-
-void BotClient::set_input_path(const std::string &path)
-{
-    std::lock_guard<std::mutex> lock(m_input_path_mutex);
-    m_input_path = path;
 }
 
 void BotClient::restart_browser(const char *reason)
@@ -1439,63 +1420,6 @@ static std::string build_browser_command_json(uint32_t id, const std::string &cm
 }
 
 /**
- * Sends one command on a connection to the browser and waits for its answer. |reconnect| is
- * called when the write failed, before the one retry.
- */
-static BrowserRequest browser_request(SockIpc &ipc, uint32_t id, const std::string &cmd, std::initializer_list<JsonParam> params,
-                                      int ack_timeout_ms, std::string *reply, const std::function<bool()> &reconnect)
-{
-    const std::string json = build_browser_command_json(id, cmd, params);
-    const std::string id_prefix = std::to_string(id) + "|";
-
-    // Only resend when the write itself failed (the browser never saw the command);
-    // resending after a missing ack could duplicate key presses.
-    bool sent = false;
-    for (int attempt = 0; attempt < 2 && !sent; ++attempt)
-    {
-        sent = ipc.Send(json, BROWSER_SEND_TIMEOUT_MS);
-        if (!sent && !reconnect())
-            break;
-    }
-
-    if (!sent)
-    {
-        utils::log("[SendBrowserCommand] send failed for '{}'\n", cmd);
-        return BrowserRequest::NOT_SENT;
-    }
-
-    // replies are "<id>|ok" / "<id>|ok|<value>" / "<id>|err"; skip stale replies of earlier
-    // timed-out commands
-    const auto deadline = std::chrono::steady_clock::now()
-        + std::chrono::milliseconds(ack_timeout_ms > 0 ? ack_timeout_ms : BROWSER_ACK_TIMEOUT_MS);
-    std::string line;
-    while (true)
-    {
-        auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-        if (left <= 0 || !ipc.RecvLine(line, static_cast<int>(left)))
-            break;
-
-        if (line.rfind(id_prefix, 0) == 0)
-        {
-            std::string_view status(line);
-            status.remove_prefix(id_prefix.size());
-            if (status == "ok" || status.rfind("ok|", 0) == 0)
-            {
-                if (reply)
-                    reply->assign(status.size() > 3 ? status.substr(3) : std::string_view());
-                return BrowserRequest::OK;
-            }
-
-            utils::log("[SendBrowserCommand] browser rejected '{}': {}\n", cmd, line);
-            return BrowserRequest::REJECTED;
-        }
-    }
-
-    utils::log("[SendBrowserCommand] no ack for '{}'\n", json);
-    return BrowserRequest::NO_ACK;
-}
-
-/**
  * Sends a command to the browser process via IPC and waits for its acknowledgment.
  * Params format: {"arg1": "value1", "arg2": "value2"} which gets converted to JSON and sent to the browser.
  * Values must already be valid JSON (numbers or escaped strings).
@@ -1516,50 +1440,62 @@ bool BotClient::SendBrowserCommand(const std::string &cmd, std::initializer_list
         return false;
     }
 
-    return browser_request(*m_browser_ipc, ++m_browser_cmd_id, cmd, params, ack_timeout_ms, reply,
-                           [this] { return ensure_browser_ipc_connected(); }) == BrowserRequest::OK;
-}
+    const uint32_t id = ++m_browser_cmd_id;
+    const std::string json = build_browser_command_json(id, cmd, params);
+    const std::string id_prefix = std::to_string(id) + "|";
 
-/**
- * A command of the input thread, on its own connection to the browser: never starts a browser
- * (IsValid does), fails at once without one.
- */
-BrowserRequest BotClient::input_browser_command(const std::string &cmd, std::initializer_list<JsonParam> params,
-                                                int ack_timeout_ms, std::string *reply)
-{
-    std::string path;
+    // Only resend when the write itself failed (the browser never saw the command);
+    // resending after a missing ack could duplicate key presses.
+    bool sent = false;
+    for (int attempt = 0; attempt < 2 && !sent; ++attempt)
     {
-        std::lock_guard<std::mutex> lock(m_input_path_mutex);
-        path = m_input_path;
+        sent = m_browser_ipc->Send(json, BROWSER_SEND_TIMEOUT_MS);
+        if (!sent && !ensure_browser_ipc_connected())
+            break;
     }
 
-    const auto connect = [&]
+    if (!sent)
     {
-        m_input_ipc_path = path;
-        if (m_input_ipc->Connect(path))
-            return true;
-        static RateLimit log_limit(10'000);
-        if (log_limit.Allow())
-            utils::log("[Input] can't connect to the browser ({})\n", path);
+        utils::log("[SendBrowserCommand] send failed for '{}'\n", cmd);
         return false;
-    };
-
-    if (path.empty())
-    {
-        m_input_ipc->Close();
-        return BrowserRequest::NOT_SENT;
     }
-    if ((path != m_input_ipc_path || !m_input_ipc->Connected()) && !connect())
-        return BrowserRequest::NOT_SENT;
 
-    return browser_request(*m_input_ipc, ++m_input_cmd_id, cmd, params, ack_timeout_ms, reply, connect);
+    // replies are "<id>|ok" / "<id>|ok|<value>" / "<id>|err"; skip stale replies of earlier
+    // timed-out commands
+    const auto deadline = std::chrono::steady_clock::now()
+        + std::chrono::milliseconds(ack_timeout_ms > 0 ? ack_timeout_ms : BROWSER_ACK_TIMEOUT_MS);
+    std::string line;
+    while (true)
+    {
+        auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (left <= 0 || !m_browser_ipc->RecvLine(line, static_cast<int>(left)))
+            break;
+
+        if (line.rfind(id_prefix, 0) == 0)
+        {
+            std::string_view status(line);
+            status.remove_prefix(id_prefix.size());
+            if (status == "ok" || status.rfind("ok|", 0) == 0)
+            {
+                if (reply)
+                    reply->assign(status.size() > 3 ? status.substr(3) : std::string_view());
+                return true;
+            }
+
+            utils::log("[SendBrowserCommand] browser rejected '{}': {}\n", cmd, line);
+            return false;
+        }
+    }
+
+    utils::log("[SendBrowserCommand] no ack for '{}'\n", json);
+    return false;
 }
 
 /**
  * Browser window pixels per game coordinate: the browser renders the page scaled on HiDPI
  * displays (e.g. Xft.dpi 192 -> 2) and with page zoom, the bot's coordinates stay in DIPs.
  * Cached; on any failure the last known value (1.0 at first) is kept.
- * On the input thread, in front of a mouse action: never while holding window::x_mutex.
+ * Takes m_browser_mutex: never call it while holding window::x_mutex.
  */
 double BotClient::browser_scale()
 {
@@ -1568,14 +1504,17 @@ double BotClient::browser_scale()
     if (queried && now_ms() - queried < BROWSER_SCALE_TTL_MS)
         return cached;
 
-    // without a game there's nothing to click
-    if (FlashPid() <= 0 || Pid() <= 0)
+    // Mouse input mustn't wait behind another thread busy with the browser (e.g. a text paste
+    // waiting for its ack), and without a game there's nothing to click (and SendBrowserCommand
+    // would relaunch a dead browser).
+    std::unique_lock<std::recursive_mutex> lock(m_browser_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || FlashPid() <= 0 || Pid() <= 0)
         return cached;
 
     m_browser_scale_ms = now_ms(); // also on failures, so they aren't retried on every mouse action
 
     std::string reply;
-    if (input_browser_command("getScale", {}, BROWSER_SCALE_ACK_TIMEOUT_MS, &reply) != BrowserRequest::OK)
+    if (!SendBrowserCommand("getScale", {}, BROWSER_SCALE_ACK_TIMEOUT_MS, &reply))
         return cached;
 
     double scale = 0;
@@ -1796,139 +1735,12 @@ uintptr_t BotClient::CallMethod(uintptr_t obj, uint32_t index, const std::vector
     return response.result.value;
 }
 
-bool BotClient::CallMethodAsync(uintptr_t obj, uint32_t index, const std::vector<uintptr_t> &args)
-{
-    Message message;
-    message.call = {};
-    message.call.type = MessageType::CALL_ASYNC;
-    message.call.object = obj;
-    message.call.index = index;
-    size_t to_copy = std::min(args.size(), std::size(message.call.argv));
-    message.call.argc = static_cast<int>(to_copy);
-    if (to_copy)
-        std::memcpy(message.call.argv, args.data(), to_copy * sizeof(uintptr_t));
-
-    return SendFlashCommand(message);
-}
-
-// --- Input: the bot's calls queue it, the input thread sends it in order ---
-
-void BotClient::post_input(std::function<void()> job)
-{
-    {
-        std::lock_guard<std::mutex> lock(m_input_mutex);
-        if (m_input_queue.size() >= INPUT_QUEUE_MAX)
-        {
-            static RateLimit full_log(10'000);
-            if (full_log.Allow())
-                utils::log("[Input] {} actions waiting, dropping the newest\n", m_input_queue.size());
-            return;
-        }
-        m_input_queue.push_back(std::move(job));
-
-        if (!m_input_thread_started)
-        {
-            m_input_thread_started = true;
-            std::thread([this] { input_loop(); }).detach();
-        }
-    }
-    m_input_cv.notify_one();
-}
-
-void BotClient::input_loop()
-{
-    while (true)
-    {
-        std::function<void()> job;
-        {
-            std::unique_lock<std::mutex> lock(m_input_mutex);
-            m_input_cv.wait(lock, [this] { return !m_input_queue.empty(); });
-            job = std::move(m_input_queue.front());
-            m_input_queue.pop_front();
-        }
-
-        try
-        {
-            job();
-        }
-        catch (const std::exception &e)
-        {
-            utils::log("[Input] action failed: {}\n", e.what());
-        }
-    }
-}
-
-void BotClient::KeyClick(uint32_t key)
-{
-    // Legacy flash key click path for basic actions like attack, jump, and other simple keys.
-    // Not queued, as before the input thread: an async flash ipc command, acknowledged as soon as
-    // it's queued in flash, so the tick doesn't wait for the game. Behind a paste (a group invite,
-    // ~2 s) the keys reached the game late: the config key twice within the game's 5 s limit.
-    flash_key_click(key);
-}
-
-void BotClient::SendText(const std::string &text)
-{
-    post_input([this, text]
-    {
-        if (type_text(text))
-            std::this_thread::sleep_for(std::chrono::milliseconds(TEXT_SETTLE_MS));
-    });
-}
-
-void BotClient::MouseClick(int32_t x, int32_t y)
-{
-    post_input([this, x, y] { mouse_click(x, y); });
-}
-
-void BotClient::MouseMove(int32_t x, int32_t y)
-{
-    post_input([this, x, y] { mouse_move(x, y); });
-}
-
-void BotClient::MouseDown(int32_t x, int32_t y)
-{
-    post_input([this, x, y] { mouse_down(x, y); });
-}
-
-void BotClient::MouseUp(int32_t x, int32_t y)
-{
-    post_input([this, x, y] { mouse_up(x, y); });
-}
-
-// Queued like the rest of the input: a batch takes up to ACTIONS_MAX_MS, the tick doesn't wait for
-// it. Known case: the full key binds reset (SettingsGui, ~4.2 s) may still be clicking when the bot
-// closes the settings window, 3 s after this returns; it's rare (a manual reset).
-void BotClient::PostActions(std::vector<uint64_t> actions)
-{
-    if (actions.empty())
-        return;
-    post_input([this, actions = std::move(actions)] { run_actions(actions); });
-}
-
-// paste a string to the game, optionally performing native actions before/after
-void BotClient::PasteText(const std::string &text, const std::vector<uint64_t> &actions)
-{
-    // split inline vector into before/after lists using high-bit flag
-    const uint64_t AFTER_MASK = (1ULL << 63);
-    std::vector<uint64_t> before;
-    std::vector<uint64_t> after;
-    for (uint64_t v : actions) {
-        if (v & AFTER_MASK)
-            after.push_back(v);
-        else
-            before.push_back(v);
-    }
-
-    post_input([this, before = std::move(before), text, after = std::move(after)] { paste_text(before, text, after); });
-}
-
 /**
  * Sends a key click event to the flash process via shared memory.
  *
  * Note: may not work properly for some game actions.
  */
-bool BotClient::flash_key_click(uint32_t key)
+bool BotClient::KeyClickLegacy(uint32_t key)
 {
     Message message;
     message.key = {};
@@ -1936,35 +1748,27 @@ bool BotClient::flash_key_click(uint32_t key)
     return SendFlashCommand(message);
 }
 
-void BotClient::key_click(uint32_t key)
+void BotClient::KeyClick(uint32_t key)
 {
     // First try sending key click via browser command
     // If failed, then send via legacy flash IPC method
-    if (input_browser_command("keyClick", {{"key", std::to_string(key)}}) != BrowserRequest::OK)
-        flash_key_click(key);
+    if (!SendBrowserCommand("keyClick", {{"key", std::to_string(key)}}))
+        KeyClickLegacy(key);
 }
 
-void BotClient::key_down(uint32_t key)
+void BotClient::KeyDown(uint32_t key)
 {
-    input_browser_command("keyDown", {{"key", std::to_string(key)}});
+    SendBrowserCommand("keyDown", {{"key", std::to_string(key)}});
 }
 
-void BotClient::key_up(uint32_t key)
+void BotClient::KeyUp(uint32_t key)
 {
-    input_browser_command("keyUp", {{"key", std::to_string(key)}});
+    SendBrowserCommand("keyUp", {{"key", std::to_string(key)}});
 }
 
-/**
- * Types text through the browser, returns once the last character is typed (false: nothing typed).
- * The browser answers then; it may first need to take the keyboard focus.
- */
-bool BotClient::type_text(const std::string &text)
+void BotClient::SendText(const std::string &text)
 {
-    const int typing_ms = 1000 + static_cast<int>(text.size()) * 50;
-    const BrowserRequest result = input_browser_command("text", {{"text", utils::escape_json(text)}, {"wait", "true"}}, typing_ms);
-    if (result == BrowserRequest::NO_ACK)
-        std::this_thread::sleep_for(std::chrono::milliseconds(typing_ms)); // maybe still typing, be safe
-    return result == BrowserRequest::OK || result == BrowserRequest::NO_ACK;
+    SendBrowserCommand("text", {{"text", utils::escape_json(text)}});
 }
 
 /**
@@ -1973,7 +1777,7 @@ bool BotClient::type_text(const std::string &text)
  *
  * Note: may not work properly for some game actions.
  */
-bool BotClient::flash_mouse_click(int32_t x, int32_t y)
+bool BotClient::MouseClickLegacy(int32_t x, int32_t y)
 {
     Message message;
     message.click = {};
@@ -1984,9 +1788,9 @@ bool BotClient::flash_mouse_click(int32_t x, int32_t y)
 }
 
 // The X11 mouse functions get game coordinates (DIPs) and send window pixels. The scale is
-// queried before with_browser: browser_scale() talks to the browser, with_browser holds x_mutex.
+// queried before with_browser: browser_scale() takes m_browser_mutex, with_browser x_mutex.
 
-void BotClient::mouse_click(int32_t x, int32_t y)
+void BotClient::MouseClick(int32_t x, int32_t y)
 {
     const double scale = browser_scale();
     const int32_t wx = mouse::to_window(x, scale), wy = mouse::to_window(y, scale);
@@ -1998,13 +1802,13 @@ void BotClient::mouse_click(int32_t x, int32_t y)
 
     // If X11 method failed, fall back to legacy flash IPC method (game coordinates).
     if (!success)
-        success = flash_mouse_click(x, y);
+        success = MouseClickLegacy(x, y);
 
     if (success)
         UpdateCursorMarker(wx, wy);
 }
 
-void BotClient::mouse_move(int32_t x, int32_t y)
+void BotClient::MouseMove(int32_t x, int32_t y)
 {
     const double scale = browser_scale();
     const int32_t wx = mouse::to_window(x, scale), wy = mouse::to_window(y, scale);
@@ -2017,7 +1821,7 @@ void BotClient::mouse_move(int32_t x, int32_t y)
         UpdateCursorMarker(wx, wy);
 }
 
-void BotClient::mouse_down(int32_t x, int32_t y)
+void BotClient::MouseDown(int32_t x, int32_t y)
 {
     const double scale = browser_scale();
     const int32_t wx = mouse::to_window(x, scale), wy = mouse::to_window(y, scale);
@@ -2030,7 +1834,7 @@ void BotClient::mouse_down(int32_t x, int32_t y)
         UpdateCursorMarker(wx, wy);
 }
 
-void BotClient::mouse_up(int32_t x, int32_t y)
+void BotClient::MouseUp(int32_t x, int32_t y)
 {
     const double scale = browser_scale();
     const int32_t wx = mouse::to_window(x, scale), wy = mouse::to_window(y, scale);
@@ -2043,7 +1847,7 @@ void BotClient::mouse_up(int32_t x, int32_t y)
         UpdateCursorMarker(wx, wy);
 }
 
-void BotClient::mouse_scroll(int32_t x, int32_t y, int32_t delta)
+void BotClient::MouseScroll(int32_t x, int32_t y, int32_t delta)
 {
     const double scale = browser_scale();
     const int32_t wx = mouse::to_window(x, scale), wy = mouse::to_window(y, scale);
@@ -2058,9 +1862,11 @@ void BotClient::mouse_scroll(int32_t x, int32_t y, int32_t delta)
 }
 
 // process a batch of encoded native actions.
-void BotClient::run_actions(const std::vector<uint64_t> &actions)
+void BotClient::PostActions(const std::vector<uint64_t> &actions)
 {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ACTIONS_MAX_MS);
+    std::lock_guard<std::mutex> lock(m_post_actions_mutex);
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
 
     for (size_t i = 0; i < actions.size(); ++i)
     {
@@ -2083,33 +1889,33 @@ void BotClient::run_actions(const std::vector<uint64_t> &actions)
         switch (message)
         {
             case 0x1FF: // Mouse CLICK
-                mouse_click(x, y);
+                MouseClick(x, y);
                 break;
             case 0x200: // Mouse MOVE
-                mouse_move(x, y);
+                MouseMove(x, y);
                 break;
             case 0x201: // Mouse DOWN
-                mouse_down(x, y);
+                MouseDown(x, y);
                 break;
             case 0x202: // Mouse UP
-                mouse_up(x, y);
+                MouseUp(x, y);
                 break;
             case 0x20A: // Mouse WHEEL
-                mouse_scroll(x, y, wparam);
+                MouseScroll(x, y, wparam);
                 break;
             case 0x1FE: // Key CLICK
-                key_click(key);
+                KeyClick(key);
                 break;
             case 0x100: // Key DOWN
-                key_down(key);
+                KeyDown(key);
                 break;
             case 0x101: // Key UP
-                key_up(key);
+                KeyUp(key);
                 break;
             case 0x102: // Key CHAR
                 {
                     std::string text(1, static_cast<char>(wparam));
-                    input_browser_command("text", {{"text", utils::escape_json(text)}});
+                    SendText(text);
                 }
                 break;
             default:
@@ -2118,26 +1924,69 @@ void BotClient::run_actions(const std::vector<uint64_t> &actions)
         }
         // small delay between actions
         if (i + 1 < actions.size())
-            std::this_thread::sleep_for(std::chrono::milliseconds(ACTION_GAP_MS));
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
 }
 
-void BotClient::paste_text(const std::vector<uint64_t> &before, const std::string &text, const std::vector<uint64_t> &after)
+// paste a string to the game, optionally performing native actions before/after
+void BotClient::PasteText(const std::string &text, const std::vector<uint64_t> &actions)
 {
-    if (!before.empty())
-    {
-        run_actions(before);
-        std::this_thread::sleep_for(std::chrono::milliseconds(PASTE_FOCUS_SETTLE_MS));
+    // split inline vector into before/after lists using high-bit flag
+    const uint64_t AFTER_MASK = (1ULL << 63);
+    std::vector<uint64_t> before;
+    std::vector<uint64_t> after;
+    for (uint64_t v : actions) {
+        if (v & AFTER_MASK)
+            after.push_back(v);
+        else
+            before.push_back(v);
     }
 
-    // the "after" actions never cut the text
-    type_text(text);
-    std::this_thread::sleep_for(std::chrono::milliseconds(PASTE_TEXT_SETTLE_MS));
-
-    if (!after.empty())
     {
-        run_actions(after);
-        std::this_thread::sleep_for(std::chrono::milliseconds(PASTE_AFTER_SETTLE_MS));
+        std::lock_guard<std::mutex> lock(m_paste_mutex);
+        m_paste_queue.push({std::move(before), text, std::move(after)});
+    }
+
+    // start worker thread once
+    if (!m_paste_worker_running.exchange(true)) {
+        std::thread([this]() {
+            while (true) {
+                std::tuple<std::vector<uint64_t>, std::string, std::vector<uint64_t>> item;
+                {
+                    std::lock_guard<std::mutex> lock(m_paste_mutex);
+                    if (m_paste_queue.empty())
+                    {
+                        // cleared under the lock so a concurrent PasteText either sees
+                        // the worker running (and its item gets picked up) or starts a new one
+                        m_paste_worker_running = false;
+                        break;
+                    }
+                    item = std::move(m_paste_queue.front());
+                    m_paste_queue.pop();
+                }
+
+                auto &[before_actions, str, after_actions] = item;
+
+                if (!before_actions.empty())
+                {
+                    PostActions(before_actions);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(PASTE_FOCUS_SETTLE_MS));
+                }
+
+                // "wait": the browser answers once the last character is typed (it may first
+                // need to take keyboard focus), so the "after" actions never cut the text
+                const int typing_ms = 1000 + static_cast<int>(str.size()) * 50;
+                if (!SendBrowserCommand("text", {{"text", utils::escape_json(str)}, {"wait", "true"}}, typing_ms))
+                    std::this_thread::sleep_for(std::chrono::milliseconds(typing_ms)); // unknown state, be safe
+                std::this_thread::sleep_for(std::chrono::milliseconds(PASTE_TEXT_SETTLE_MS));
+
+                if (!after_actions.empty())
+                {
+                    PostActions(after_actions);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(PASTE_AFTER_SETTLE_MS));
+                }
+            }
+        }).detach();
     }
 }
 

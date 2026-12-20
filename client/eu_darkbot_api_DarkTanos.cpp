@@ -168,7 +168,7 @@ JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_keyClick
   (JNIEnv *, jobject, jint c)
 {
     // Use legacy flash key click path for basic actions like attack, jump, and other simple keys.
-    client().KeyClick(c);
+    client().KeyClickLegacy(c);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_sendText
@@ -224,7 +224,7 @@ JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_postActions
     client().PostActions(std::vector<uint64_t>(values.begin(), values.end()));
 }
 
-// The game's memory: reads at most 1 ms old (read_cache.h), writes drop the cached reads.
+// The game's memory: reads at most 20 us old (read_cache.h), writes drop the cached reads.
 
 JNIEXPORT jint JNICALL Java_eu_darkbot_api_DarkTanos_readInt
   (JNIEnv *, jobject, jlong addr)
@@ -400,12 +400,6 @@ JNIEXPORT jlong JNICALL Java_eu_darkbot_api_DarkTanos_callMethod
   (JNIEnv *env, jobject, jlong jthis, jint jindex, jlongArray jargs)
 {
     return client().CallMethod(jthis, jindex, to_vector(env, jargs));
-}
-
-JNIEXPORT jboolean JNICALL Java_eu_darkbot_api_DarkTanos_callMethodAsync
-  (JNIEnv *env, jobject, jlong jthis, jint jindex, jlongArray jargs)
-{
-    return client().CallMethodAsync(jthis, jindex, to_vector(env, jargs));
 }
 
 JNIEXPORT jint JNICALL Java_eu_darkbot_api_DarkTanos_checkMethodSignature
