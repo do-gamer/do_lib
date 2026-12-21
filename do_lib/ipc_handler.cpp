@@ -36,6 +36,24 @@ static ResultCode wait_call(std::future<uintptr_t> &res, const std::shared_ptr<s
     }
 }
 
+static bool valid_call(const flash_ipc::CallFunctionMessage &call)
+{
+    if (call.object && call.argc >= 0 && static_cast<size_t>(call.argc) <= std::size(call.argv))
+        return true;
+    utils::log("[Darkorbit::handle_ipc_message] invalid call request\n");
+    return false;
+}
+
+// a call on an object that's gone since the bot read it (or never was one)
+static void log_skipped_call(const flash_ipc::CallFunctionMessage &call)
+{
+    static std::atomic<uint32_t> skipped { 0 };
+    const uint32_t n = ++skipped;
+    if (n <= 5 || n % 100 == 0)
+        utils::log("[Darkorbit::handle_ipc_message] call skipped: no live object at 0x{x} (method {}, {} skipped)\n",
+                   call.object, call.index, n);
+}
+
 ResultCode Darkorbit::handle_ipc_message(Message &msg)
 {
     auto &darkorbit = *this;
@@ -52,9 +70,8 @@ ResultCode Darkorbit::handle_ipc_message(Message &msg)
         {
             auto call = msg.call;
 
-            if (!call.object || call.argc < 0 || static_cast<size_t>(call.argc) > std::size(call.argv))
+            if (!valid_call(call))
             {
-                utils::log("[Darkorbit::handle_ipc_message] invalid call request\n");
                 msg.result = {};
                 msg.result.error = true;
                 return ResultCode::BAD_REQUEST;
@@ -77,11 +94,7 @@ ResultCode Darkorbit::handle_ipc_message(Message &msg)
             ResultCode status = wait_call(res, cancelled, &value);
             if (status == ResultCode::OK && gone->load())
             {
-                static std::atomic<uint32_t> skipped { 0 };
-                const uint32_t n = ++skipped;
-                if (n <= 5 || n % 100 == 0)
-                    utils::log("[Darkorbit::handle_ipc_message] call skipped: no live object at 0x{x} (method {}, {} skipped)\n",
-                               call.object, call.index, n);
+                log_skipped_call(call);
                 status = ResultCode::BAD_REQUEST;
             }
 
@@ -89,6 +102,25 @@ ResultCode Darkorbit::handle_ipc_message(Message &msg)
             msg.result.error = status != ResultCode::OK;
             msg.result.value = value;
             return status;
+        }
+        case MessageType::CALL_ASYNC:
+        {
+            // The bot moves the ship, selects, closes windows with calls whose result it ignores: its
+            // tick doesn't wait up to a game frame (16-66 ms) for them
+            auto call = msg.call;
+            if (!valid_call(call))
+                return ResultCode::BAD_REQUEST;
+
+            return darkorbit.post_async([this, call] () mutable -> uintptr_t
+            {
+                auto *object = reinterpret_cast<avm::ScriptObject *>(call.object);
+                if (!callable_method(object, call.index))
+                {
+                    log_skipped_call(call);
+                    return 0;
+                }
+                return object->call_method(call.index, call.argc, call.argv);
+            }) ? ResultCode::OK : ResultCode::QUEUE_FULL;
         }
         case MessageType::CHECK_SIGNATURE:
         {

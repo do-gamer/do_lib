@@ -75,7 +75,7 @@ namespace
         if (!data)
             return;
 
-        ssize_t n = ProcUtil::ReadMemoryBytes(client().FlashPid(), static_cast<uintptr_t>(address), data, static_cast<size_t>(length));
+        ssize_t n = read_cache::Read(client().FlashPid(), static_cast<uintptr_t>(address), data, static_cast<size_t>(length));
         size_t got = n > 0 ? static_cast<size_t>(n) : 0;
         if (got < static_cast<size_t>(length))
             std::memset(static_cast<uint8_t *>(data) + got, 0, static_cast<size_t>(length) - got);
@@ -224,6 +224,8 @@ JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_postActions
     client().PostActions(std::vector<uint64_t>(values.begin(), values.end()));
 }
 
+// The game's memory: reads at most 20 us old (read_cache.h), writes drop the cached reads.
+
 JNIEXPORT jint JNICALL Java_eu_darkbot_api_DarkTanos_readInt
   (JNIEnv *, jobject, jlong addr)
 {
@@ -271,28 +273,28 @@ JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_readBytes__J_3BI
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_replaceInt
   (JNIEnv *, jobject, jlong jaddr, jint jold, jint jnew)
 {
-    if (client().Read<int>(jaddr) == jold)
+    if (client().ReadNow<int>(jaddr) == jold)
         client().Write(jaddr, jnew);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_replaceLong
   (JNIEnv *, jobject, jlong jaddr, jlong jold, jlong jnew)
 {
-    if (client().Read<jlong>(jaddr) == jold)
+    if (client().ReadNow<jlong>(jaddr) == jold)
         client().Write(jaddr, jnew);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_replaceDouble
   (JNIEnv *, jobject, jlong jaddr, jdouble jold, jdouble jnew)
 {
-    if (client().Read<double>(jaddr) == jold)
+    if (client().ReadNow<double>(jaddr) == jold)
         client().Write(jaddr, jnew);
 }
 
 JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_replaceBoolean
   (JNIEnv *, jobject, jlong jaddr, jboolean jold, jboolean jnew)
 {
-    if (client().Read<bool>(jaddr) == jold)
+    if (client().ReadNow<bool>(jaddr) == jold)
         client().Write(jaddr, jnew);
 }
 
@@ -333,6 +335,7 @@ JNIEXPORT void JNICALL Java_eu_darkbot_api_DarkTanos_writeBytes
     if (!data)
         return;
     ProcUtil::WriteMemoryBytes(client().FlashPid(), static_cast<uintptr_t>(jaddr), data, static_cast<size_t>(size));
+    read_cache::Invalidate();
     env->ReleasePrimitiveArrayCritical(jval, data, JNI_ABORT);
 }
 

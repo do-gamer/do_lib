@@ -1677,7 +1677,10 @@ bool BotClient::SendFlashCommand(const Message &message, Message *response)
         return false;
     }
 
-    return m_flash_ipc.Send(FlashPid(), message, response);
+    const bool ok = m_flash_ipc.Send(FlashPid(), message, response);
+    // the bot may read what a call changed right after it
+    read_cache::Invalidate();
+    return ok;
 }
 
 bool BotClient::SendNotification(uintptr_t screen_manager, const std::string &name, const std::vector<uintptr_t> &args)

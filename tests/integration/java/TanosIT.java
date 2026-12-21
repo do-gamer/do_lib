@@ -89,6 +89,96 @@ public class TanosIT {
         }
     }
 
+    /** The game's ScreenManager: do_lib logs it when it installs ("[+] Screen 0x..."), 0: not found. */
+    static long screenManager() {
+        long address = 0, newest = 0;
+        try (java.util.stream.Stream<Path> logs = Files.list(Paths.get("logs"))) {
+            for (Path log : (Iterable<Path>) logs::iterator) {
+                long modified = Files.getLastModifiedTime(log).toMillis();
+                for (String line : Files.readAllLines(log, StandardCharsets.ISO_8859_1)) {
+                    java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\[\\+\\] Screen (?:0x)?([0-9a-fA-F]+)").matcher(line);
+                    if (m.find() && modified >= newest) {
+                        newest = modified;
+                        address = Long.parseUnsignedLong(m.group(1), 16);
+                    }
+                }
+            }
+        } catch (Exception ignored) { }
+        return address;
+    }
+
+    /**
+     * Game calls run on the game thread, and the library has no callMethodAsync: the bot's adapter
+     * then sends moveShip, collectBox and its checked calls with callMethod, which waits for the game
+     * as before v18. On the object do_lib takes for the screen manager in the test game (TEST_SWF=the mock of test/fps_limit_1216): its method 53 runs Main.touch(),
+     * which returns 777 and counts its calls in Main.touches. The mock calls it once a frame too, and
+     * counts the frames in the next int, Main.frames (set to 0 every 5 s): touches - frames grows by
+     * our calls. Main holds a pointer to the screen manager, the two ints are searched near those.
+     */
+    static void gameCallTest() throws Exception {
+        boolean asyncOffered = true;
+        try {
+            tanos.callMethodAsync(0, 0);
+        } catch (UnsatisfiedLinkError e) {
+            asyncOffered = false;
+        }
+        check(!asyncOffered, "callMethodAsync is not offered: the bot's game calls wait for the game");
+
+        long screen = screenManager();
+        result("screen_manager", Long.toHexString(screen));
+        if (screen == 0) return;
+        if (tanos.callMethod(screen, 53) != 777) {
+            result("call_method_game", "not checked: not the mock game (TEST_SWF)");
+            return;
+        }
+        long[] holders = tanos.queryLong(screen, 256);
+        int n = 20; // calls: no other pair of ints grows apart by exactly this
+
+        // where touches is: its growth minus the next int's is n after n calls
+        List<long[]> counters = new ArrayList<>();
+        int right = 0;
+        double syncMs = 0;
+        for (int attempt = 0; attempt < 3 && counters.isEmpty(); attempt++) {
+            byte[][] s0 = around(holders);
+            long t0 = System.nanoTime();
+            right = 0;
+            for (int i = 0; i < n; i++) if (tanos.callMethod(screen, 53) == 777) right++;
+            syncMs = ms(System.nanoTime() - t0) / n;
+            byte[][] s1 = around(holders);
+            for (int h = 0; h < holders.length; h++)
+                for (int off : ourCalls(s0[h], s1[h], n)) counters.add(new long[] { h, off });
+        }
+        result("call_method_sync_game_avg_ms", String.format("%.2f", syncMs));
+        check(right == n, "callMethod: the game method's result (" + right + "/" + n + ")");
+        check(!counters.isEmpty(), "callMethod: the calls counted in the game (" + counters.size() + " counters)");
+    }
+
+    // Main's ints may come after all of its pointers (270 of them, ~2.2 KB)
+    static final int AROUND = 1024, AFTER = 4096;
+
+    /** The bytes around each address. */
+    static byte[][] around(long[] addresses) {
+        byte[][] out = new byte[addresses.length][];
+        for (int i = 0; i < addresses.length; i++) out[i] = tanos.readBytes(addresses[i] - AROUND, AROUND + AFTER);
+        return out;
+    }
+
+    /**
+     * Offsets of the ints that grew by |calls| more than the next int, which counted frames: grew
+     * (wasn't reset), by less than the ~300 ms the mock's time fields (last, lastT) grow meanwhile.
+     * +-2: a read may land in a frame after ++frames and before its touch() (one at each end).
+     */
+    static List<Integer> ourCalls(byte[] before, byte[] after, int calls) {
+        List<Integer> out = new ArrayList<>();
+        java.nio.ByteBuffer a = java.nio.ByteBuffer.wrap(before).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(after).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for (int off = 0; off + 8 <= before.length; off += 4) {
+            int frames = b.getInt(off + 4) - a.getInt(off + 4);
+            if (frames > 0 && frames <= 100 && Math.abs(b.getInt(off) - a.getInt(off) - frames - calls) <= 2) out.add(off);
+        }
+        return out;
+    }
+
     /** Open descriptors grouped by kind (socket, pipe, file path, ...), to locate leaks. */
     static String fdKinds() {
         java.util.Map<String, Integer> kinds = new java.util.TreeMap<>();
@@ -512,6 +602,12 @@ public class TanosIT {
         long p0 = System.nanoTime();
         tanos.postActions(keyAction);
         result("post_action_key_ms", String.format("%.2f", ms(System.nanoTime() - p0)));
+        // as before v18, the batch is sent before postActions returns (3 actions, 50 ms apart)
+        long p1 = System.nanoTime();
+        tanos.postActions(action(0x200, 1, 200, 200), action(0x200, 1, 210, 210), action(0x200, 1, 220, 220));
+        double batchMs = ms(System.nanoTime() - p1);
+        result("post_actions_batch_ms", String.format("%.1f", batchMs));
+        check(batchMs >= 90, "postActions sends its batch before it returns");
 
         // --- X11 input ---
         long x0 = System.nanoTime();
@@ -545,6 +641,7 @@ public class TanosIT {
             check(gameMaxFps(15), "hidden window: 15 FPS without a limit of the bot");
             tanos.setVisible(true);
             check(gameMaxFps(0), "window shown: no limit again");
+            gameCallTest();
         }
 
         // --- health check & recovery ---

@@ -60,6 +60,7 @@ add_library(${PROJECT_NAME} SHARED
     browser_download.cpp
     ${DOWNLOAD_CLASS_CPP}
     proc_util.cpp
+    read_cache.cpp
     sock_ipc.cpp
     flash_ipc_client.cpp
 )

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <vector>
 #include "proc_util.h"
+#include "read_cache.h"
 #include "flash_ipc.h"
 #include "flash_ipc_client.h"
 
@@ -41,7 +42,11 @@ public:
     void Shutdown();
 
     void SetPid(int pid) { m_browser_pid = pid; }
-    void SetFlashPid(int pid) { m_flash_pid = pid; }
+    void SetFlashPid(int pid)
+    {
+        m_flash_pid = pid;
+        read_cache::Invalidate();
+    }
     inline int Pid() const { return m_browser_pid; }
     inline int FlashPid() const { return m_flash_pid; }
 
@@ -87,11 +92,12 @@ public:
     void UpdateCursorMarker(int32_t x, int32_t y);
 
     // utility templates that are used by JNI wrapper; keep public so the JNI code can call them
+    // At most 20 us old (read_cache.h)
     template <typename T>
     T Read(uintptr_t address, int *result = nullptr)
     {
         T r;
-        ssize_t n = ProcUtil::ReadMemoryBytes(m_flash_pid, address, &r, sizeof(T));
+        ssize_t n = read_cache::Read(m_flash_pid, address, &r, sizeof(T));
         if (result)
         {
             *result = static_cast<int>(n);
@@ -103,10 +109,21 @@ public:
         return r;
     }
 
+    // Read from the process now, for a compare and write (replace*)
+    template <typename T>
+    T ReadNow(uintptr_t address)
+    {
+        T r;
+        if (ProcUtil::ReadMemoryBytes(m_flash_pid, address, &r, sizeof(T)) != static_cast<ssize_t>(sizeof(T)))
+            return T{};
+        return r;
+    }
+
     template <typename T>
     bool Write(uintptr_t address, T value, int *result = nullptr)
     {
         ssize_t n = ProcUtil::WriteMemoryBytes(m_flash_pid, address, &value, sizeof(T));
+        read_cache::Invalidate();
         if (result)
         {
             *result = static_cast<int>(n);
