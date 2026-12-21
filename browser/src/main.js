@@ -10,6 +10,12 @@ let lastRefreshTime = 0;
 
 function log(...args) { console.log('[browser]', ...args); }
 
+const args = parseArgv();
+// Lib mode, started by the native lib (it always passes --ipc-path and --parent-pid): the bot owns
+// the window and the game session. Started by hand (no arguments): a plain game browser that
+// can be minimized and closed, with no command server and no automatic reloads.
+const libMode = Boolean(args.ipcPath || args.parentPid);
+
 app.commandLine.appendSwitch('ppapi-flash-path', getFlashPath())
 
 // Keep the game running at full speed while the window is hidden, unmapped or covered;
@@ -72,11 +78,14 @@ function handleCommand(obj) {
     }
 }
 
-createCommandServer(parseArgv().ipcPath || ("/tmp/darkbot_ipc_" + process.pid), handleCommand, log);
+// only the bot sends commands; it gives the socket path
+if (args.ipcPath) {
+    createCommandServer(args.ipcPath, handleCommand, log);
+}
 
 // Close together with the bot, also when it's killed or crashes (otherwise the browser
 // keeps running in the background with a live game session).
-const parentPid = parseInt(parseArgv().parentPid || '0', 10);
+const parentPid = parseInt(args.parentPid || '0', 10);
 if (parentPid > 0) {
     setInterval(() => {
         try {
@@ -141,20 +150,23 @@ function createWindow(url, sid, apiVersion, launchGame = false) {
         evt.preventDefault();
     });
 
-    window.on('minimize', (event) => {
-        event.preventDefault();
-        window.restore();
-    });
+    // the bot hides/shows the window itself and closes it with the bot
+    if (libMode) {
+        window.on('minimize', (event) => {
+            event.preventDefault();
+            window.restore();
+        });
 
-    window.on('close', (event) => {
-        event.preventDefault();
-    });
+        window.on('close', (event) => {
+            event.preventDefault();
+        });
+    }
 
     // Recovery: a crashed renderer shows a dead page forever, reload it. Flash plugin
     // crashes are detected and handled by the native client (it refreshes).
     window.webContents.on('render-process-gone', (event, details) => {
         log("Renderer process gone:", details.reason, "exit code", details.exitCode);
-        if (details.reason !== 'clean-exit' && !window.isDestroyed()) {
+        if (libMode && details.reason !== 'clean-exit' && !window.isDestroyed()) {
             setTimeout(() => { if (!window.isDestroyed()) window.reload(); }, 1000);
         }
     });
@@ -171,11 +183,16 @@ function createWindow(url, sid, apiVersion, launchGame = false) {
     // main page loads, and retry failed loads with a growing delay instead of leaving a dead
     // page until the bot's stuck timer (~150 s) refreshes. Loads that are slow but progressing
     // are left alone, so a lagging server doesn't get its load restarted over and over.
+    // Started by hand, the person at the window reloads (Ctrl+R): only the log stays.
     const RETRY_MIN_MS = 10000, RETRY_MAX_MS = 30000, SLOW_LOAD_MS = 20000;
     const shortUrl = (u) => { try { const p = new URL(u); return p.origin + p.pathname; } catch (e) { return String(u); } };
     let loadStart = 0, lastHttpCode = 0, loadFailed = false, retryDelay = 0, retryTimer = null;
 
     const scheduleRetry = (failedUrl, reason) => {
+        if (!libMode) {
+            log(`Page load failed: ${reason} (${shortUrl(failedUrl)})`);
+            return;
+        }
         if (retryTimer) clearTimeout(retryTimer);
         retryDelay = retryDelay ? Math.min(retryDelay * 2, RETRY_MAX_MS) : RETRY_MIN_MS;
         log(`Page load failed: ${reason} (${shortUrl(failedUrl)}), retrying in ${retryDelay / 1000} s`);
@@ -218,7 +235,7 @@ function createWindow(url, sid, apiVersion, launchGame = false) {
     window.on('unresponsive', () => log("Window unresponsive"));
     window.on('responsive', () => log("Window responsive again"));
 
-    log(url, launchGame); // sid is a session credential, keep it out of the logs
+    if (libMode) log(url, launchGame); // sid is a session credential, keep it out of the logs
     if (url && sid) {
         window.webContents.session.cookies.set({url: url, name: 'dosid', value: sid})
             .then(() => window.loadURL(url + '/indexInternal.es?action=' + ((launchGame) ? 'internalMapRevolution' : 'internalStart')))
@@ -230,7 +247,7 @@ function createWindow(url, sid, apiVersion, launchGame = false) {
 }
 
 function createMainWindow() {
-    const {url, sid, apiVersion, launchGame} = parseArgv();
+    const {url, sid, apiVersion, launchGame} = args;
     mainWindow = createWindow(url, sid, apiVersion, launchGame);
 }
 

@@ -127,6 +127,12 @@ Optional AppImage smoke check:
 ./browser/dist/darkbot_browser_linux.AppImage --appimage-version
 ```
 
+Started by hand (no arguments), the browser is a plain game browser: it can
+be minimized and closed, and it has no command socket and no automatic reloads. The lib starts
+it with `--ipc-path` and `--parent-pid`, which turn on the lib mode: the window can't be
+minimized or closed, the lib sends commands over the socket, failed page loads are retried,
+and the browser exits together with the bot.
+
 ## Tests
 
 ```bash
