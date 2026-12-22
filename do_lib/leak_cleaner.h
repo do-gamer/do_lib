@@ -415,11 +415,24 @@ private:
     // per-type marker limit is reached, the effect adds none, so nothing takes it off: the next map
     // change drops the effect from the updatables and the empty container stays on the game world
     // for good (~20 an hour in gates). Before MapView3D.load() (the map change), dispose the empty
-    // containers of the effects it drops.
+    // containers of the effects it drops. Without a map change (hours on one map) the effect stays
+    // on the updatables, its empty container moved with the hero every frame (~10 an hour on 5-4).
+    // Optional: every 15 s, take the effects whose container was empty at the last pass too (their
+    // markers are gone after 2.7 s) off the updatables (removeUpdatable) and dispose the container.
     bool resolve_markers();
     void dispose_marker(avm::ScriptObject *mesh);
     bool hook_empty_limiters(const char **why);
     void drop_empty_limiters(avm::ScriptObject *view);
+    avm::ScriptObject *empty_limiter(avm::ScriptObject *effect);
+    void prune_range_effects();
+    struct
+    {
+        bool resolved = false;
+        bool off = false;                            // not cleaned (logged)
+        avm::ScriptObject *map = nullptr;            // the map at the last pass (compared, never read)
+        uint32_t remove_index = 0;                   // vtable index of MapView3D.removeUpdatable
+        std::unordered_set<avm::ScriptObject *> seen;   // empty effects at the last pass (compared, never read)
+    } m_range_effects;
 
     // markers (2D): OutOfRangeEffect2D shows its markers on the hero's view, but puts its own view
     // on the effects layer and its position handler on the hero's position.changed, and only its

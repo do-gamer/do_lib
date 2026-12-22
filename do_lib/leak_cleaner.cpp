@@ -386,6 +386,8 @@ static const GameLayout::Spec SPECS[] = {
     { "Particle3D", "_view", GameLayout::FIELD, false, 0x82670233176c66d8, 23 },
     { "Particle3D", "_autoDisposeDelayMs", GameLayout::FIELD, false, 0x82670233176c66d8, 17 },
     { "ParticleGroup", "_eventList", GameLayout::FIELD, false, 0xc6d51df9fa24fd7b, 6 },
+    { "ScreenManager", "_mapView", GameLayout::FIELD, false, 0xf6b0d1fc950a1848, 30 },
+    { "MapView3D", "removeUpdatable", GameLayout::METHOD, false, 0x225e8d5f06930588, 2 },
     // the frame limiter's (frame_limiter.cpp)
     { "Profiler", nullptr, GameLayout::CLASS, false, 0x57b147dd65db3b7f, 0 },
     { "Profiler", "updateTimer", GameLayout::METHOD, false, 0x57b147dd65db3b7f, 3 },
@@ -410,6 +412,7 @@ void LeakCleaner::reset()
     m_ships = {};
     m_ships2d = {};
     m_range_views = {};
+    m_range_effects = {};
     m_axes = {};
     m_features = {};
     m_tween_lite = nullptr;
@@ -507,6 +510,9 @@ void LeakCleaner::tick()
         if (!installed())
             return;
         prune_range_views();
+        if (!installed())
+            return;
+        prune_range_effects();
         if (!installed())
             return;
         dispose_debug_axes();
@@ -1790,13 +1796,9 @@ void LeakCleaner::drop_empty_limiters(avm::ScriptObject *view)
     {
         if (!installed())
             return;
-        if (!ours(effect) || !is_class(effect, "OutOfRangeEffect3D"))
-            continue;
-        avm::ScriptObject *limiter = as_object(read_slot(effect, "_limiterParent"));
-        avm::ScriptObject *children = ours(limiter) ? as_object(read_slot(limiter, "_children")) : nullptr;
         // a container with a marker on it goes with that marker's removeAndCount()
-        if (!ours(children) || !vector_objects(children).empty()
-            || memory::read<uint32_t>(reinterpret_cast<uintptr_t>(children) + offsets::vector_length) != 0)
+        avm::ScriptObject *limiter = empty_limiter(effect);
+        if (!limiter)
             continue;
         // ObjectContainer3D.dispose() only takes it off its parent; a marker still due (33 or 660 ms
         // after the effect began) goes on the detached container and its removeAndCount() still runs
@@ -1806,6 +1808,94 @@ void LeakCleaner::drop_empty_limiters(avm::ScriptObject *view)
             count(MARKERS, 1);
         }
     }
+}
+
+// The marker container of an out of range effect if it holds no marker, else nullptr
+avm::ScriptObject *LeakCleaner::empty_limiter(avm::ScriptObject *effect)
+{
+    if (!ours(effect) || !is_class(effect, "OutOfRangeEffect3D"))
+        return nullptr;
+    avm::ScriptObject *limiter = as_object(read_slot(effect, "_limiterParent"));
+    avm::ScriptObject *children = ours(limiter) ? as_object(read_slot(limiter, "_children")) : nullptr;
+    if (!ours(children) || !vector_objects(children).empty()
+        || memory::read<uint32_t>(reinterpret_cast<uintptr_t>(children) + offsets::vector_length) != 0)
+        return nullptr;
+    return limiter;
+}
+
+// The out of range effects whose marker container was empty at the last pass too: off the map
+// view's updatables (MapView3D.removeUpdatable(), what the last removeAndCount() does), container
+// disposed (off the game world)
+void LeakCleaner::prune_range_effects()
+{
+    auto &f = m_range_effects;
+    if (f.off || !active(MARKERS) || !m_game.m_main)
+        return;
+    avm::ScriptObject *screen = m_game.m_screen_manager;
+    if (!ours(screen) || !is_class(screen, "ScreenManager"))
+        return;
+    auto off = [&f](const char *why)
+    {
+        utils::log("[cleaner: markers] not cleaned: out of range effects on one map ({})\n", why);
+        f.off = true;
+        f.seen.clear();
+    };
+    if (!f.resolved)
+    {
+        f.resolved = true;
+        if (m_layout.classes("OutOfRangeEffect3D").size() != 1)
+            return off("OutOfRangeEffect3D not found");
+        if (!m_layout.member(screen->vtable->traits, "_mapView", GameLayout::FIELD))
+            return off("ScreenManager._mapView not found");
+    }
+    // MapView3D (MapView2D in the 2D client: nothing to do). A new map starts over: MapView3D.load()
+    // drops the updatables, and an effect freed since may share its address with a new one.
+    avm::ScriptObject *view = as_object(read_slot(screen, "_mapView"));
+    avm::ScriptObject *map = as_object(read_slot(screen, "_map"));
+    if (!ours(view) || !is_class(view, "MapView3D"))
+    {
+        f.seen.clear();
+        return;
+    }
+    if (map != f.map)
+        f.seen.clear();
+    f.map = map;
+
+    // An effect still on the updatables 15 s after it was seen with an empty container got no marker
+    // since (its markers come 0, 33 and 660 ms after it starts, each leaves 2 s later, and the last
+    // to leave takes the effect off): nothing will take it off
+    std::unordered_set<avm::ScriptObject *> now;
+    std::vector<std::pair<avm::ScriptObject *, avm::ScriptObject *>> stale;   // effect, its container
+    for (avm::ScriptObject *effect : vector_objects(as_object(read_slot(view, "_updatables"))))
+    {
+        avm::ScriptObject *limiter = empty_limiter(effect);
+        if (!limiter)
+            continue;
+        if (f.seen.count(effect) && stale.size() < 200)
+            stale.emplace_back(effect, limiter);
+        else
+            now.insert(effect);
+    }
+    f.seen = std::move(now);
+    if (stale.empty())
+        return;
+
+    if (!f.remove_index && !(f.remove_index = method_of(view, "removeUpdatable")))
+        return off("MapView3D.removeUpdatable not found");
+    for (const auto &[effect, limiter] : stale)
+    {
+        view->call(f.remove_index, effect);   // a typed parameter (IUpdatable): the object itself
+        if (!installed())
+            return;
+        // ObjectContainer3D.dispose() only takes it off its parent (the game world)
+        if (uint32_t dispose = method_of(limiter, "dispose"))
+        {
+            limiter->call(dispose);
+            if (!installed())
+                return;
+        }
+    }
+    count(MARKERS, stale.size());
 }
 
 // ---- markers: 2D views ----
