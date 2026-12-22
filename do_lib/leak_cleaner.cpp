@@ -387,6 +387,8 @@ static const GameLayout::Spec SPECS[] = {
     { "Particle3D", "_autoDisposeDelayMs", GameLayout::FIELD, false, 0x82670233176c66d8, 17 },
     { "ParticleGroup", "_eventList", GameLayout::FIELD, false, 0xc6d51df9fa24fd7b, 6 },
     { "ScreenManager", "_mapView", GameLayout::FIELD, false, 0xf6b0d1fc950a1848, 30 },
+    { "DarkOrbitMapView3D", nullptr, GameLayout::CLASS, false, 0xb67133577987f0ed, 0 },
+    { "DarkOrbitMapView3D", "_map", GameLayout::FIELD, false, 0xb67133577987f0ed, 4 },
     { "MapView3D", "removeUpdatable", GameLayout::METHOD, false, 0x225e8d5f06930588, 2 },
     // the frame limiter's (frame_limiter.cpp)
     { "Profiler", nullptr, GameLayout::CLASS, false, 0x57b147dd65db3b7f, 0 },
@@ -1847,16 +1849,31 @@ void LeakCleaner::prune_range_effects()
             return off("OutOfRangeEffect3D not found");
         if (!m_layout.member(screen->vtable->traits, "_mapView", GameLayout::FIELD))
             return off("ScreenManager._mapView not found");
+        const char *why = nullptr;
+        avm::VTable *outer = instance_vtable("DarkOrbitMapView3D", &why);
+        if (!outer)
+            return off(why);
+        if (!m_layout.member(outer->traits, "_map", GameLayout::FIELD))
+            return off("DarkOrbitMapView3D._map not found");
     }
-    // MapView3D (MapView2D in the 2D client: nothing to do). A new map starts over: MapView3D.load()
-    // drops the updatables, and an effect freed since may share its address with a new one.
-    avm::ScriptObject *view = as_object(read_slot(screen, "_mapView"));
+    // ScreenManager._mapView: DarkOrbitMapView3D, its _map the MapView3D (DarkOrbitMapView2D in the
+    // 2D client: nothing to do). A new map starts over: MapView3D.load() drops the updatables, and an
+    // effect freed since may share its address with a new one.
+    avm::ScriptObject *outer = as_object(read_slot(screen, "_mapView"));
     avm::ScriptObject *map = as_object(read_slot(screen, "_map"));
-    if (!ours(view) || !is_class(view, "MapView3D"))
+    if (!ours(outer) || !is_class(outer, "DarkOrbitMapView3D"))
     {
         f.seen.clear();
         return;
     }
+    avm::ScriptObject *view = as_object(read_slot(outer, "_map"));
+    if (!ours(view))
+    {
+        f.seen.clear();
+        return;   // before the first map
+    }
+    if (!is_class(view, "MapView3D"))
+        return off("DarkOrbitMapView3D._map is no MapView3D");
     if (map != f.map)
         f.seen.clear();
     f.map = map;
