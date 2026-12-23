@@ -372,12 +372,20 @@ private:
     // its handleQualityChanged to the static Settings3D.effects.max.changed, and its disposeView()
     // never removes it: every one keeps its ship's 3D view for the session. Before disposeView(),
     // Slot.remove() its listener.
+    // And a ship's HUD (ShipHUD) keeps the view it shows for a trait (the P.E.T. Locator gear's
+    // arrow over the hero) in a strong Dictionary, trait -> view. traitRemoved() takes the view off
+    // and disposes it but never deletes the key: every Locator gear selection leaves its trait, view
+    // (2 MovieClips) and effect on the hero's HUD until the map reloads (about one a minute on 5-4,
+    // where the bot keeps choosing the gear). Before traitAdded(), delete the keys of the traits no
+    // longer on the ship with the game's own DictionaryExtensions.remove().
     bool resolve_views();   // all hooks optional, never disables ships
     bool hook_ship_views(const char **why);
     void release_view_listeners(avm::ScriptObject *view);
     bool hook_alert_views(const char **why);
     bool hook_scatter_lasers(const char **why);
     void release_scatter_listener(avm::ScriptObject *effect);
+    bool hook_hud_trait_views(const char **why);
+    void drop_removed_trait_views(avm::ScriptObject *hud);
     struct
     {
         avm::Multiname *handler_mn = nullptr;     // PrefabView3D.handleAnimPlaybackComplete (private)
@@ -386,6 +394,8 @@ private:
         uint32_t remove_index = 0;                // vtable index of MovieClipUtils.removeDisplayObject
         avm::ScriptObject *settings3d = nullptr;  // Settings3D$ (statics); nullptr: scatter lasers not cleaned
         uint32_t quality_index = 0;               // vtable index of ScatterLaserEffect3D.handleQualityChanged
+        avm::ScriptObject *dictionaries = nullptr; // DictionaryExtensions$ (statics); nullptr: HUD trait views not cleaned
+        uint32_t remove_key_index = 0;            // vtable index of DictionaryExtensions.remove (static)
     } m_views;
 
     // materials: PrefabMaterialManager (one per 3D model in use) builds a prototype material only
@@ -405,11 +415,24 @@ private:
     // per-type marker limit is reached, the effect adds none, so nothing takes it off: the next map
     // change drops the effect from the updatables and the empty container stays on the game world
     // for good (~20 an hour in gates). Before MapView3D.load() (the map change), dispose the empty
-    // containers of the effects it drops.
+    // containers of the effects it drops. Without a map change (hours on one map) the effect stays
+    // on the updatables, its empty container moved with the hero every frame (~10 an hour on 5-4).
+    // Optional: every 15 s, take the effects whose container was empty at the last pass too (their
+    // markers are gone after 2.7 s) off the updatables (removeUpdatable) and dispose the container.
     bool resolve_markers();
     void dispose_marker(avm::ScriptObject *mesh);
     bool hook_empty_limiters(const char **why);
     void drop_empty_limiters(avm::ScriptObject *view);
+    avm::ScriptObject *empty_limiter(avm::ScriptObject *effect);
+    void prune_range_effects();
+    struct
+    {
+        bool resolved = false;
+        bool off = false;                            // not cleaned (logged)
+        avm::ScriptObject *map = nullptr;            // the map at the last pass (compared, never read)
+        uint32_t remove_index = 0;                   // vtable index of MapView3D.removeUpdatable
+        std::unordered_set<avm::ScriptObject *> seen;   // empty effects at the last pass (compared, never read)
+    } m_range_effects;
 
     // markers (2D): OutOfRangeEffect2D shows its markers on the hero's view, but puts its own view
     // on the effects layer and its position handler on the hero's position.changed, and only its
@@ -480,10 +503,19 @@ private:
     // clones off the ship: their meshes stay on the shared geometries' listeners, so every speed
     // buff (and engine aura) ever shown stays alive. Optional sub-hook: dispose the clones'
     // animators and meshes right before disposeEffects(), which still takes them off the ship.
+    // A one-shot 3D particle effect (Particle3D) disposes its view at its particle file's "end"
+    // event; nothing else does for an EMP effect (EmpEffect3D: no auto dispose delay, not kept by
+    // the effects view manager). The burning trail shockwave (fx_burning_trail_tech-shockwave.zip,
+    // map 5-4: a burning trail that explodes) has no events at all, so every one stays in the map
+    // view's update and render lists until the map reloads, updated and drawn every frame (~12 a
+    // minute next to the trails). Optional sub-hook: before Particle3D.initAndPlay() of an EMP effect,
+    // give a view whose particles have no events an auto dispose delay of 10 s (the game's own timer).
     bool resolve_particles();
     void dispose_robot_sparks(avm::ScriptObject *effect);
     bool hook_engine_effects(const char **why);
     void dispose_engine_effects(avm::ScriptObject *engines);
+    bool hook_endless_emps(const char **why);
+    void end_endless_emp(avm::ScriptObject *effect);
 
     // cannons: CannonAttackHandler plays a CannonShotEffect for every cannon shot, typed
     // PERSISTANT but only played (never added to or removed from the EffectManager). Persistent,

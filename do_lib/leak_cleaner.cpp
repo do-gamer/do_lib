@@ -12,9 +12,9 @@
 // the order of the per-minute line: 3D (ships and their effects, then models, materials and
 // render lists), then UI, then the rest
 const LeakCleaner::Stats LeakCleaner::DEFAULT_STATS[PART_COUNT] = {
-    { "ships",     "released", "dead ships kept by their HUD's lock listener, 2D damage counts and hover listeners, ship views on shared animations, ended warning views, scatter laser listeners" },
+    { "ships",     "released", "dead ships kept by their HUD's lock listener, 2D damage counts and hover listeners, ship views on shared animations, ended warning views, scatter laser listeners, locator gear views" },
     { "markers",   "disposed", "out of range markers (2D: their views), empty marker containers, heat seeking rocket markers" },
-    { "particles", "disposed", "particle clones: repair robot sparks, engine and speed buff effects, old lock markers" },
+    { "particles", "disposed", "particle clones: repair robot sparks, engine and speed buff effects, old lock markers; endless EMP effects (given an end)" },
     { "cannons",   "released", "cannon shot effects (made one-shot)" },
     { "meshes",    "disposed", "pooled meshes and cached laser, rocket and marker meshes the game dropped, unused debug axes" },
     { "models",    "released", "disposed 3D models and textures from their use counters" },
@@ -374,6 +374,22 @@ static const GameLayout::Spec SPECS[] = {
     { "Proxy", "data", GameLayout::FIELD, false, 0xa9056e4ec51d71ea, 0 },
     { "DefaultFinisher", nullptr, GameLayout::CLASS, false, 0xf305cff81a240322, 0 },
     { "FileCollectionFinisher", "_data", GameLayout::FIELD, false, 0xd71d2998a826079b, 0 },
+    { "ShipHUD", nullptr, GameLayout::CLASS, false, 0x25bb9da74077dcda, 0 },
+    { "ShipHUD", "traitAdded", GameLayout::METHOD, false, 0x25bb9da74077dcda, 4 },
+    { "ShipHUD", "_trait2view", GameLayout::FIELD, false, 0x25bb9da74077dcda, 1 },
+    { "ShipHUD", "_entity", GameLayout::FIELD, false, 0x25bb9da74077dcda, 0 },
+    { "EntityTraitContainer", "_traits", GameLayout::FIELD, false, 0xe35753a589679ac4, 2 },
+    { "EntityTraitBase", "_owner", GameLayout::FIELD, false, 0x395e0720e439ad64, 0 },
+    { "EmpEffect3D", nullptr, GameLayout::CLASS, true, 0x1c1a9348ec993320, 0 },
+    { "Particle3D", nullptr, GameLayout::CLASS, false, 0x82670233176c66d8, 0 },
+    { "Particle3D", "initAndPlay", GameLayout::METHOD, false, 0x82670233176c66d8, 7 },
+    { "Particle3D", "_view", GameLayout::FIELD, false, 0x82670233176c66d8, 23 },
+    { "Particle3D", "_autoDisposeDelayMs", GameLayout::FIELD, false, 0x82670233176c66d8, 17 },
+    { "ParticleGroup", "_eventList", GameLayout::FIELD, false, 0xc6d51df9fa24fd7b, 6 },
+    { "ScreenManager", "_mapView", GameLayout::FIELD, false, 0xf6b0d1fc950a1848, 30 },
+    { "DarkOrbitMapView3D", nullptr, GameLayout::CLASS, false, 0xb67133577987f0ed, 0 },
+    { "DarkOrbitMapView3D", "_map", GameLayout::FIELD, false, 0xb67133577987f0ed, 4 },
+    { "MapView3D", "removeUpdatable", GameLayout::METHOD, false, 0x225e8d5f06930588, 2 },
     // the frame limiter's (frame_limiter.cpp)
     { "Profiler", nullptr, GameLayout::CLASS, false, 0x57b147dd65db3b7f, 0 },
     { "Profiler", "updateTimer", GameLayout::METHOD, false, 0x57b147dd65db3b7f, 3 },
@@ -398,6 +414,7 @@ void LeakCleaner::reset()
     m_ships = {};
     m_ships2d = {};
     m_range_views = {};
+    m_range_effects = {};
     m_axes = {};
     m_features = {};
     m_tween_lite = nullptr;
@@ -495,6 +512,9 @@ void LeakCleaner::tick()
         if (!installed())
             return;
         prune_range_views();
+        if (!installed())
+            return;
+        prune_range_effects();
         if (!installed())
             return;
         dispose_debug_axes();
@@ -1433,6 +1453,8 @@ bool LeakCleaner::resolve_views()
         utils::log("[cleaner: ships] not cleaned: warning views ({})\n", why);
     if (!hook_scatter_lasers(&why))
         utils::log("[cleaner: ships] not cleaned: scatter laser listeners ({})\n", why);
+    if (!hook_hud_trait_views(&why))
+        utils::log("[cleaner: ships] not cleaned: locator gear views ({})\n", why);
     return true;
 }
 
@@ -1594,6 +1616,86 @@ void LeakCleaner::release_scatter_listener(avm::ScriptObject *effect)
     }
 }
 
+bool LeakCleaner::hook_hud_trait_views(const char **why)
+{
+    avm::VTable *hud = instance_vtable("ShipHUD", why);
+    if (!hud)
+        return false;
+    if (!m_layout.member(hud->traits, "_trait2view", GameLayout::FIELD) || !m_layout.member(hud->traits, "_entity", GameLayout::FIELD))
+    {
+        *why = "ShipHUD._trait2view or _entity not found";
+        return false;
+    }
+    avm::VTable *entity = instance_vtable("MapEntity", why);
+    if (!entity)
+        return false;
+    if (!m_layout.member(entity->traits, "_traits", GameLayout::FIELD))
+    {
+        *why = "EntityTraitContainer._traits not found";
+        return false;
+    }
+    avm::ScriptObject *dictionaries = class_object("DictionaryExtensions", why);
+    if (!dictionaries)
+        return false;
+    const uint32_t remove = method_of(dictionaries, "remove");   // static
+    if (!remove)
+    {
+        *why = "DictionaryExtensions.remove not found";
+        return false;
+    }
+    avm::MethodEnv *env = hookable(hud, "traitAdded", why);
+    if (!env)
+        return false;
+    m_views.dictionaries = dictionaries;
+    m_views.remove_key_index = remove;
+    hook_before(env, [this](avm::ScriptObject *hud, uint32_t, uintptr_t *) { drop_removed_trait_views(hud); });
+    return true;
+}
+
+// Runs before ShipHUD.traitAdded() (the new trait is in the ship's list already): delete the keys
+// of the traits taken off the ship since the last one, whose views traitRemoved() took off the HUD
+// and disposed. A trait added back is in the list again: traitAdded() gives it a new view.
+void LeakCleaner::drop_removed_trait_views(avm::ScriptObject *hud)
+{
+    auto &f = m_views;
+    if (!active(SHIPS) || !f.dictionaries || !ours(f.dictionaries) || !ours(hud) || !is_class(hud, "ShipHUD"))
+        return;
+    avm::ScriptObject *views = as_object(read_slot(hud, "_trait2view"));
+    std::vector<std::pair<Atom, Atom>> entries;
+    if (!dictionary_entries(views, entries) || entries.empty())
+        return;   // the HUDs of other ships: never a view
+    avm::ScriptObject *entity = as_object(read_slot(hud, "_entity"));
+    std::vector<Atom> list;
+    if (!entity || !ours(entity) || !vector_atoms(as_object(read_slot(entity, "_traits")), list))
+        return;   // without the ship's list no key can be told removed
+    std::unordered_set<avm::ScriptObject *> on_ship;
+    for (Atom a : list)
+    {
+        if (avm::ScriptObject *trait = as_object(a))
+            on_ship.insert(trait);
+    }
+
+    // collect first, remove after: until its removal each key stays in the Dictionary
+    std::vector<Atom> stale;
+    for (auto &[key, view] : entries)
+    {
+        if (stale.size() >= 200)
+            break;
+        avm::ScriptObject *trait = as_object(key);
+        // a trait of this ship (EntityTraitBase._owner stays set after its removal) that left it
+        if (trait && ours(trait) && !on_ship.count(trait) && as_object(read_slot(trait, "_owner")) == entity)
+            stale.push_back(key);
+    }
+    for (Atom key : stale)
+    {
+        // DictionaryExtensions.remove(dict, key), as for the 2D damage counts
+        f.dictionaries->call(f.remove_key_index, views, key);
+        if (!installed())
+            return;
+    }
+    count(SHIPS, stale.size());
+}
+
 // ---- materials ----
 
 bool LeakCleaner::resolve_materials()
@@ -1696,13 +1798,9 @@ void LeakCleaner::drop_empty_limiters(avm::ScriptObject *view)
     {
         if (!installed())
             return;
-        if (!ours(effect) || !is_class(effect, "OutOfRangeEffect3D"))
-            continue;
-        avm::ScriptObject *limiter = as_object(read_slot(effect, "_limiterParent"));
-        avm::ScriptObject *children = ours(limiter) ? as_object(read_slot(limiter, "_children")) : nullptr;
         // a container with a marker on it goes with that marker's removeAndCount()
-        if (!ours(children) || !vector_objects(children).empty()
-            || memory::read<uint32_t>(reinterpret_cast<uintptr_t>(children) + offsets::vector_length) != 0)
+        avm::ScriptObject *limiter = empty_limiter(effect);
+        if (!limiter)
             continue;
         // ObjectContainer3D.dispose() only takes it off its parent; a marker still due (33 or 660 ms
         // after the effect began) goes on the detached container and its removeAndCount() still runs
@@ -1712,6 +1810,109 @@ void LeakCleaner::drop_empty_limiters(avm::ScriptObject *view)
             count(MARKERS, 1);
         }
     }
+}
+
+// The marker container of an out of range effect if it holds no marker, else nullptr
+avm::ScriptObject *LeakCleaner::empty_limiter(avm::ScriptObject *effect)
+{
+    if (!ours(effect) || !is_class(effect, "OutOfRangeEffect3D"))
+        return nullptr;
+    avm::ScriptObject *limiter = as_object(read_slot(effect, "_limiterParent"));
+    avm::ScriptObject *children = ours(limiter) ? as_object(read_slot(limiter, "_children")) : nullptr;
+    if (!ours(children) || !vector_objects(children).empty()
+        || memory::read<uint32_t>(reinterpret_cast<uintptr_t>(children) + offsets::vector_length) != 0)
+        return nullptr;
+    return limiter;
+}
+
+// The out of range effects whose marker container was empty at the last pass too: off the map
+// view's updatables (MapView3D.removeUpdatable(), what the last removeAndCount() does), container
+// disposed (off the game world)
+void LeakCleaner::prune_range_effects()
+{
+    auto &f = m_range_effects;
+    if (f.off || !active(MARKERS) || !m_game.m_main)
+        return;
+    avm::ScriptObject *screen = m_game.m_screen_manager;
+    if (!ours(screen) || !is_class(screen, "ScreenManager"))
+        return;
+    auto off = [&f](const char *why)
+    {
+        utils::log("[cleaner: markers] not cleaned: out of range effects on one map ({})\n", why);
+        f.off = true;
+        f.seen.clear();
+    };
+    if (!f.resolved)
+    {
+        f.resolved = true;
+        if (m_layout.classes("OutOfRangeEffect3D").size() != 1)
+            return off("OutOfRangeEffect3D not found");
+        if (!m_layout.member(screen->vtable->traits, "_mapView", GameLayout::FIELD))
+            return off("ScreenManager._mapView not found");
+        const char *why = nullptr;
+        avm::VTable *outer = instance_vtable("DarkOrbitMapView3D", &why);
+        if (!outer)
+            return off(why);
+        if (!m_layout.member(outer->traits, "_map", GameLayout::FIELD))
+            return off("DarkOrbitMapView3D._map not found");
+    }
+    // ScreenManager._mapView: DarkOrbitMapView3D, its _map the MapView3D (DarkOrbitMapView2D in the
+    // 2D client: nothing to do). A new map starts over: MapView3D.load() drops the updatables, and an
+    // effect freed since may share its address with a new one.
+    avm::ScriptObject *outer = as_object(read_slot(screen, "_mapView"));
+    avm::ScriptObject *map = as_object(read_slot(screen, "_map"));
+    if (!ours(outer) || !is_class(outer, "DarkOrbitMapView3D"))
+    {
+        f.seen.clear();
+        return;
+    }
+    avm::ScriptObject *view = as_object(read_slot(outer, "_map"));
+    if (!ours(view))
+    {
+        f.seen.clear();
+        return;   // before the first map
+    }
+    if (!is_class(view, "MapView3D"))
+        return off("DarkOrbitMapView3D._map is no MapView3D");
+    if (map != f.map)
+        f.seen.clear();
+    f.map = map;
+
+    // An effect still on the updatables 15 s after it was seen with an empty container got no marker
+    // since (its markers come 0, 33 and 660 ms after it starts, each leaves 2 s later, and the last
+    // to leave takes the effect off): nothing will take it off
+    std::unordered_set<avm::ScriptObject *> now;
+    std::vector<std::pair<avm::ScriptObject *, avm::ScriptObject *>> stale;   // effect, its container
+    for (avm::ScriptObject *effect : vector_objects(as_object(read_slot(view, "_updatables"))))
+    {
+        avm::ScriptObject *limiter = empty_limiter(effect);
+        if (!limiter)
+            continue;
+        if (f.seen.count(effect) && stale.size() < 200)
+            stale.emplace_back(effect, limiter);
+        else
+            now.insert(effect);
+    }
+    f.seen = std::move(now);
+    if (stale.empty())
+        return;
+
+    if (!f.remove_index && !(f.remove_index = method_of(view, "removeUpdatable")))
+        return off("MapView3D.removeUpdatable not found");
+    for (const auto &[effect, limiter] : stale)
+    {
+        view->call(f.remove_index, effect);   // a typed parameter (IUpdatable): the object itself
+        if (!installed())
+            return;
+        // ObjectContainer3D.dispose() only takes it off its parent (the game world)
+        if (uint32_t dispose = method_of(limiter, "dispose"))
+        {
+            limiter->call(dispose);
+            if (!installed())
+                return;
+        }
+    }
+    count(MARKERS, stale.size());
 }
 
 // ---- markers: 2D views ----
@@ -2111,7 +2312,67 @@ bool LeakCleaner::resolve_particles()
     const bool locks = hook_lock_views(&why);
     if (!locks)
         utils::log("[cleaner: particles] not cleaned: lock markers ({})\n", why);
-    return robots || engines || locks ? ready(PARTICLES) : disable(PARTICLES, "no particle effect class found");
+    const bool shockwaves = hook_endless_emps(&why);
+    if (!shockwaves)
+        utils::log("[cleaner: particles] not cleaned: endless EMP effects ({})\n", why);
+    return robots || engines || locks || shockwaves ? ready(PARTICLES) : disable(PARTICLES, "no particle effect class found");
+}
+
+bool LeakCleaner::hook_endless_emps(const char **why)
+{
+    // EmpEffect3D: found by its statics (several effects share its instance structure)
+    if (m_layout.classes("EmpEffect3D").size() != 1)
+    {
+        *why = "EmpEffect3D not found";
+        return false;
+    }
+    avm::VTable *particle = instance_vtable("Particle3D", why);
+    if (!particle)
+        return false;
+    if (!m_layout.member(particle->traits, "_view", GameLayout::FIELD)
+        || !m_layout.member(particle->traits, "_autoDisposeDelayMs", GameLayout::FIELD))
+    {
+        *why = "Particle3D fields not found";
+        return false;
+    }
+    const auto &group = m_layout.classes("ParticleGroup");
+    if (group.size() != 1 || !m_layout.member(group[0], "_eventList", GameLayout::FIELD))
+    {
+        *why = "ParticleGroup._eventList not found";
+        return false;
+    }
+    // protected; EmpEffect3D.initAndPlay() reaches it through StandaloneParticle3D's super calls
+    avm::MethodEnv *env = hookable(particle, "initAndPlay", why);
+    if (!env)
+        return false;
+    hook_before(env, [this](avm::ScriptObject *effect, uint32_t, uintptr_t *) { end_endless_emp(effect); });
+    return true;
+}
+
+// Runs before Particle3D.initAndPlay() (every 3D particle effect; only EMP effects are looked at):
+// the particles are loaded (_view set), and the rest of initAndPlay() starts the auto dispose timer
+// when a delay is set. A particle file without events has no "end": give the view a delay, after
+// which Particle3D.handleAutoDispose() disposes it the game's own way (out of the update and render
+// lists, back to the particle pool). One with events (the other EMP types) is left alone: it ends
+// at its "end" event.
+void LeakCleaner::end_endless_emp(avm::ScriptObject *effect)
+{
+    // longer than any EMP effect plays (the ones that end by themselves take a few seconds)
+    static constexpr int32_t ENDLESS_EMP_MS = 10000;
+    if (!active(PARTICLES) || !ours(effect) || !is_class(effect, "EmpEffect3D"))
+        return;
+    if (read_slot(effect, "_autoDisposeDelayMs") != int_atom(0))
+        return;   // a timer of its own (none in this client)
+    avm::ScriptObject *view = as_object(read_slot(effect, "_view"));
+    if (!view || !ours(view) || !is_class(view, "ParticleGroup"))
+        return;
+    const Atom events = read_slot(view, "_eventList");
+    avm::ScriptObject *list = as_object(events);
+    std::vector<Atom> items;
+    if (events == 0 || (list && (!vector_atoms(list, items) || !items.empty())))
+        return;   // events (or an unexpected list): it ends by itself
+    if (write_slot(effect, "_autoDisposeDelayMs", int_atom(ENDLESS_EMP_MS)))
+        count(PARTICLES, 1);
 }
 
 bool LeakCleaner::hook_engine_effects(const char **why)
